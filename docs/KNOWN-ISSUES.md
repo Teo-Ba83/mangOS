@@ -89,6 +89,11 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   the Xfce panel. With the desktop in front it shows "Mango Finder" and its
   menus, like the Mac. If the bar crashes 3 times within 2 minutes, the Xfce
   panel comes back for that session (log: ~/.cache/mangos/menubar.log).
+- The top bar is **see-through** (Top Bar settings → Transparency, 0–80%,
+  default 30%) but not blurred, so over a dark wallpaper a light bar looks
+  greyish; at high transparency text over a busy wallpaper is harder to read.
+  Without a compositor the bar is solid. Builds up to 68 could stay solid
+  grey for the whole session when the bar started before the compositor.
 - The **global menu** shows the menus of GTK 3 apps with a classic menu bar
   (tried with a test app; Terminal and the others: to check on the Mac).
   Firefox, VLC,
