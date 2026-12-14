@@ -6,6 +6,14 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-14 18:38
+en: MangOS 0.5: a new top bar made for MangOS. The Mango menu, the name of the app in front and its menus (File, Edit…), status icons, Wi-Fi with the nearby networks, sound with outputs, battery, Control Center, Spotlight and the clock.
+it: MangOS 0.5: una nuova barra in alto fatta per MangOS. Il menu Mango, il nome dell'app in primo piano e i suoi menu (File, Modifica…), le icone di stato, il Wi-Fi con le reti vicine, il suono con le uscite, la batteria, il Centro di controllo, Spotlight e l'orologio.
+en: Mango Drop (was AirDrop): send and receive files with iPhone, Mac, Windows and Android (LocalSend), and with Android's Quick Share, from one window. "Receive from phone" shows a QR code to get the app on the phone. It is not compatible with Apple's AirDrop.
+it: Mango Drop (prima AirDrop): invia e ricevi file con iPhone, Mac, Windows e Android (LocalSend) e con Quick Share di Android, da un'unica finestra. "Ricevi dal telefono" mostra un codice QR per avere l'app sul telefono. Non è compatibile con AirDrop di Apple.
+en: The volume keys show a bubble with the level, like the brightness keys. Top Bar settings: day, date, seconds, 24-hour clock, battery percentage.
+it: I tasti del volume mostrano una bolla con il livello, come quelli della luminosità. Impostazioni della Barra in alto: giorno, data, secondi, formato 24 ore, percentuale della batteria.
+
 ## 2026-11-26 19:12
 en: MangOS 0.4: Mango Finder is the file manager (Icons, List, Columns, Gallery; USB sticks, phones and network; Get Info, Open With, Compress), and it is in the Dock.
 it: MangOS 0.4: Mango Finder è il gestore dei file (Icone, Elenco, Colonne, Galleria; chiavette, telefoni e rete; Informazioni, Apri con, Comprimi), ed è nel Dock.

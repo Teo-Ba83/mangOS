@@ -10,6 +10,8 @@
 #   store-helper install-localsend  LocalSend, the exact file verified when
 #                                   this MangOS build was made (SHA-256 in
 #                                   /usr/share/mangos/localsend.conf)
+#   store-helper install-quickshare Quick Share for Mango Drop (Packet,
+#                                   io.github.nozwock.Packet from Flathub)
 # Progress lines for the Store come from apt's Status-Fd (pmstatus/dlstatus).
 set -eu
 export DEBIAN_FRONTEND=noninteractive
@@ -78,5 +80,9 @@ case "$cmd" in
     chmod 644 "$tmp/localsend.deb"; chmod 755 "$tmp"
     apt-get -q update >/dev/null 2>&1 || true
     $APT install "$tmp/localsend.deb" ;;
-  *) echo "usage: store-helper refresh|install PKG...|remove PKG...|upgrade|flathub-setup|flatpak-install ID|flatpak-remove ID|install-localsend" >&2; exit 2 ;;
+  install-quickshare)
+    echo "Preparing Flathub"
+    have_flathub || flatpak remote-add --system --if-not-exists flathub /usr/share/mangos/flathub.flatpakrepo
+    fp install --system -y --noninteractive flathub io.github.nozwock.Packet ;;
+  *) echo "usage: store-helper refresh|install PKG...|remove PKG...|upgrade|flathub-setup|flatpak-install ID|flatpak-remove ID|install-localsend|install-quickshare" >&2; exit 2 ;;
 esac

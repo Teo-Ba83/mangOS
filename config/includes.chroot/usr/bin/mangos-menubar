@@ -1,0 +1,1438 @@
+#!/usr/bin/python3
+"""MangOS menu bar: the bar at the top of the screen, made for MangOS.
+
+usage: mangos-menubar                 run the bar (started at login by
+                                      mangos-menubar-session)
+       mangos-menubar --preferences   Top Bar settings (clock, battery)
+
+Left:  the Mango menu, the name of the app in front (bold) and its menus
+       (global menu: apps export them over D-Bus, com.canonical.dbusmenu
+       through the AppMenu registrar, or GMenuModel for GtkApplication apps).
+Right: status icons of other apps (StatusNotifierItem tray), Wi-Fi, volume,
+       battery, Control Center, Spotlight and the clock (Notification Center).
+
+Settings live in ~/.config/mangos/menubar.json and apply at once."""
+import ctypes, datetime, json, locale, os, re, shutil, subprocess, sys, warnings
+import xml.etree.ElementTree as ET
+# The global-menu module moves every GtkMenuBar out of its window: not ours,
+# or the bar would empty itself.
+os.environ["GTK_MODULES"] = ":".join(m for m in os.environ.get("GTK_MODULES", "").split(":")
+                                     if m and "appmenu" not in m)
+os.environ.pop("UBUNTU_MENUPROXY", None)
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Wnck", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, Wnck
+from mangos import tr
+
+try:
+    gi.require_version("Dbusmenu", "0.4")
+    gi.require_version("DbusmenuGtk3", "0.4")
+    from gi.repository import Dbusmenu, DbusmenuGtk3
+except (ValueError, ImportError):
+    Dbusmenu = DbusmenuGtk3 = None
+try:
+    gi.require_version("NM", "1.0")
+    from gi.repository import NM
+except (ValueError, ImportError):
+    NM = None
+try:
+    gi.require_version("UPowerGlib", "1.0")
+    from gi.repository import UPowerGlib
+except (ValueError, ImportError):
+    UPowerGlib = None
+
+H = 26
+CFG = os.path.join(GLib.get_user_config_dir(), "mangos", "menubar.json")
+DEFAULTS = {"battery_percent": True, "clock_weekday": True, "clock_date": True, "clock_seconds": False,
+            "clock_24h": True}
+LOGO_MENU = "/etc/xdg/menus/mangos-logo.menu"
+LOGO_DIR = "/usr/share/mangos/logo-menu"
+LOGO_ICON = {False: "/usr/share/mangos/logo/mangos-logo-mono-dark.svg",
+             True: "/usr/share/mangos/logo/mangos-logo-mono-light.svg"}
+CSS = b"""
+.mb-bar { background: alpha(@theme_bg_color, .86); color: @theme_fg_color;
+          border-bottom: 1px solid alpha(currentColor, .10); font-family: Inter; font-size: 13px; }
+.mb-bar menubar { background: transparent; border: none; box-shadow: none; padding: 0; margin: 0; min-height: 0; }
+.mb-bar menubar > menuitem, .mb-bar menubar > menuitem label { color: @theme_fg_color; }
+.mb-bar menubar > menuitem { padding: 0 9px; min-height: 0; border-radius: 5px; margin: 2px 0; }
+.mb-bar menubar > menuitem:hover { background: alpha(currentColor, .14); color: @theme_fg_color; box-shadow: none; }
+.mb-bar menubar > menuitem.mb-app { font-weight: 700; }
+.mb-bar menubar > menuitem.mb-logo { padding: 0 10px 0 12px; }
+.mb-bar button.mb-item { padding: 0 6px; min-height: 0; min-width: 0; border-radius: 5px; margin: 2px 1px;
+                         background: none; border: none; box-shadow: none; color: @theme_fg_color; }
+.mb-bar button.mb-item:hover, .mb-bar button.mb-item.mb-open { background: alpha(currentColor, .14); }
+.mb-bar .mb-clock { font-weight: 500; font-feature-settings: "tnum"; }
+.mb-bar.mb-solid { background: @theme_bg_color; }
+.mb-dd { background: transparent; }
+.mb-dd.mb-solid { background: @theme_bg_color; }
+.mb-dd.mb-solid .mb-dd-box { margin: 0; border-radius: 0; box-shadow: none; background: @theme_bg_color; }
+.mb-dd-box { border-radius: 12px; background: alpha(@theme_bg_color, .97); border: 1px solid alpha(currentColor, .14);
+             padding: 10px 12px; margin: 0 10px 12px 10px; box-shadow: 0 6px 20px alpha(black, .30); }
+.mb-dd-title { font-weight: 700; }
+.mb-dd-dim { opacity: .6; font-size: 12px; }
+.mb-dd button.mb-row { padding: 4px 6px; border-radius: 6px; background: none; border: none; box-shadow: none; }
+.mb-dd button.mb-row:hover { background: alpha(#0A84FF, .85); color: white; }
+"""
+
+
+def load_cfg():
+    c = dict(DEFAULTS)
+    try:
+        with open(CFG) as f:
+            c.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
+    except (OSError, ValueError, AttributeError):
+        pass
+    return c
+
+
+def save_cfg(c):
+    os.makedirs(os.path.dirname(CFG), exist_ok=True)
+    tmp = CFG + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(c, f, indent=1)
+    os.replace(tmp, CFG)
+
+
+def run(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def out(cmd, timeout=3):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def is_dark():
+    s = Gtk.Settings.get_default()
+    if s.props.gtk_application_prefer_dark_theme:
+        return True
+    return "dark" in (os.environ.get("GTK_THEME") or s.props.gtk_theme_name or "").lower()
+
+
+# ------------------------------------------------------------------ X11 ----
+class X:
+    """The few raw X11 calls GTK 3 does not offer from Python: the strut
+    (screen space reserved for the bar) and reading window properties."""
+    ok = False
+
+    def __init__(self):
+        try:
+            self.lib = ctypes.cdll.LoadLibrary("libX11.so.6")
+        except OSError:
+            return
+        L = self.lib
+        L.XOpenDisplay.restype = ctypes.c_void_p
+        L.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        L.XInternAtom.restype = ctypes.c_ulong
+        L.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        L.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        L.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long,
+                                         ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
+                                         ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+                                         ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+                                         ctypes.POINTER(ctypes.c_void_p)]
+        L.XFree.argtypes = [ctypes.c_void_p]
+        L.XFlush.argtypes = [ctypes.c_void_p]
+        L.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self.handler_t = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        self.handler = self.handler_t(lambda d, e: 0)    # a window gone meanwhile is not an error for us
+        L.XSetErrorHandler(self.handler)
+        self.dpy = L.XOpenDisplay(None)
+        self.ok = bool(self.dpy)
+        self.atoms = {}
+
+    def atom(self, name):
+        if name not in self.atoms:
+            self.atoms[name] = self.lib.XInternAtom(self.dpy, name.encode(), 0)
+        return self.atoms[name]
+
+    def set_cardinals(self, xid, prop, values):
+        if not self.ok:
+            return
+        arr = (ctypes.c_long * len(values))(*values)
+        self.lib.XChangeProperty(self.dpy, xid, self.atom(prop), self.atom("CARDINAL"), 32, 0, arr, len(values))
+        self.lib.XFlush(self.dpy)
+
+    def get_string(self, xid, prop):
+        if not self.ok or not xid:
+            return None
+        t, fmt, n, after, data = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p()
+        r = self.lib.XGetWindowProperty(self.dpy, xid, self.atom(prop), 0, 4096, 0, 0, ctypes.byref(t),
+                                        ctypes.byref(fmt), ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        if r != 0 or not data.value:
+            return None
+        try:
+            if fmt.value != 8:
+                return None
+            return ctypes.string_at(data.value, n.value).decode("utf-8", "replace")
+        finally:
+            self.lib.XFree(data)
+
+
+XLIB = X()
+
+
+# ------------------------------------------------------------ dropdown ----
+class Dropdown(Gtk.Window):
+    """A panel that drops from the bar (volume, battery): closes on a click
+    outside or Escape, like the Mac's menu bar extras."""
+    current = None
+
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_decorated(False); self.set_resizable(False)
+        self.set_skip_taskbar_hint(True); self.set_skip_pager_hint(True)
+        self.set_type_hint(Gdk.WindowTypeHint.DROPDOWN_MENU)
+        self.set_keep_above(True)
+        self.get_style_context().add_class("mb-dd")
+        vis = self.get_screen().get_rgba_visual()
+        if vis is not None and self.get_screen().is_composited():
+            self.set_visual(vis); self.set_app_paintable(True)
+        else:      # no compositor: no see-through corners, a plain panel
+            self.get_style_context().add_class("mb-solid")
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.box.get_style_context().add_class("mb-dd-box")
+        self.box.set_size_request(250, -1)
+        self.add(self.box)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self.on_press)
+        self.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and self.close_dd())
+        self.connect("hide", self.on_hide)
+        self.grabbed = False
+        self.anchor = None
+
+    def popup_from(self, button):
+        if Dropdown.current is not None and Dropdown.current is not self:
+            Dropdown.current.close_dd()
+        Dropdown.current = self
+        self.anchor = button
+        button.get_style_context().add_class("mb-open")
+        self.show_all()
+        win = button.get_window()
+        ox, oy = win.get_origin()[1:]
+        a = button.get_allocation()
+        disp = Gdk.Display.get_default()
+        mon = disp.get_monitor_at_window(win) or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        w = self.get_preferred_size()[1].width
+        x = min(ox + a.x + a.width // 2 - w // 2, geo.x + geo.width - w)
+        self.move(max(geo.x, x - 0), geo.y + H)
+        self.present_with_time(Gtk.get_current_event_time())
+        GLib.timeout_add(120, self.grab)
+
+    def grab(self):
+        win = self.get_window()
+        if win is None or not self.get_visible():
+            return False
+        st = Gdk.Display.get_default().get_default_seat().grab(win, Gdk.SeatCapabilities.ALL_POINTING, True,
+                                                               None, None, None)
+        self.grabbed = st == Gdk.GrabStatus.SUCCESS
+        if not self.grabbed:
+            GLib.timeout_add(150, self.grab)
+        return False
+
+    def on_press(self, w, ev):
+        win = self.get_window()
+        ox, oy = win.get_origin()[1:]
+        ww, wh = self.get_allocated_width(), self.get_allocated_height()
+        if not (ox <= ev.x_root < ox + ww and oy <= ev.y_root < oy + wh):
+            self.close_dd()
+            return True
+        return False
+
+    def close_dd(self):
+        self.hide()
+        return True
+
+    def on_hide(self, *_):
+        if self.grabbed:
+            Gdk.Display.get_default().get_default_seat().ungrab(); self.grabbed = False
+        if self.anchor is not None:
+            self.anchor.get_style_context().remove_class("mb-open")
+        if Dropdown.current is self:
+            Dropdown.current = None
+
+    def toggle(self, button):
+        if self.get_visible():
+            self.close_dd()
+        else:
+            self.fill()
+            self.popup_from(button)
+
+    def clear(self):
+        for c in self.box.get_children():
+            c.destroy()
+
+    def title(self, text, right=None):
+        row = Gtk.Box(spacing=6)
+        l = Gtk.Label(label=text, xalign=0); l.get_style_context().add_class("mb-dd-title")
+        row.pack_start(l, True, True, 0)
+        if right is not None:
+            row.pack_end(right, False, False, 0)
+        self.box.pack_start(row, False, False, 0)
+
+    def dim(self, text):
+        l = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=34)
+        l.get_style_context().add_class("mb-dd-dim")
+        self.box.pack_start(l, False, False, 0)
+        return l
+
+    def sep(self):
+        self.box.pack_start(Gtk.Separator(), False, False, 2)
+
+    def row(self, text, cb, icon=None, check=False):
+        b = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
+        b.get_style_context().add_class("mb-row")
+        bx = Gtk.Box(spacing=8)
+        if icon:
+            bx.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+        bx.pack_start(Gtk.Label(label=text, xalign=0, ellipsize=Pango.EllipsizeMode.END), True, True, 0)
+        if check:
+            bx.pack_end(Gtk.Image.new_from_icon_name("object-select-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        b.add(bx)
+        b.connect("clicked", lambda *_: (self.close_dd(), cb()))
+        self.box.pack_start(b, False, False, 0)
+        return b
+
+    def fill(self):
+        pass
+
+
+def bar_button(icon=None, label=None, tooltip=None):
+    b = Gtk.Button(relief=Gtk.ReliefStyle.NONE, can_focus=False)
+    b.get_style_context().add_class("mb-item")
+    bx = Gtk.Box(spacing=4)
+    b.img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU) if icon is not None else None
+    if b.img is not None:
+        bx.pack_start(b.img, False, False, 0)
+    b.lab = Gtk.Label(label=label or "")
+    bx.pack_start(b.lab, False, False, 0)
+    b.lab.set_no_show_all(not label)
+    b.add(bx)
+    if tooltip:
+        b.set_tooltip_text(tooltip)
+    return b
+
+
+def menu_at(menu, button):
+    if Dropdown.current is not None:
+        Dropdown.current.close_dd()
+    menu.show_all()
+    button.get_style_context().add_class("mb-open")
+    menu.connect("deactivate", lambda *_: button.get_style_context().remove_class("mb-open"))
+    menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, Gtk.get_current_event())
+
+
+def mitem(label, cb=None, sensitive=True, icon=None):
+    if icon:
+        it = Gtk.MenuItem()
+        bx = Gtk.Box(spacing=8)
+        bx.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+        bx.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+        it.add(bx)
+    else:
+        it = Gtk.MenuItem(label=label)
+    it.set_sensitive(sensitive)
+    if cb:
+        it.connect("activate", lambda *_: cb())
+    return it
+
+
+# ------------------------------------------------------- app + menus -----
+def is_desktop(w):
+    return w is not None and (w.get_window_type() == Wnck.WindowType.DESKTOP or
+                              (w.get_class_group_name() or "").lower() == "xfdesktop")
+
+
+class AppNames:
+    """Window → app name, through the apps' .desktop files."""
+
+    def __init__(self):
+        self.mon = Gio.AppInfoMonitor.get()
+        self.mon.connect("changed", lambda *_: self.load())
+        self.load()
+
+    def load(self):
+        self.by_class, self.by_id, self.by_exec = {}, {}, {}
+        for a in Gio.AppInfo.get_all():
+            if not isinstance(a, Gio.DesktopAppInfo):
+                continue
+            wm = a.get_startup_wm_class()
+            if wm:
+                self.by_class.setdefault(wm.lower(), a)
+            did = (a.get_id() or "")[:-8].lower()
+            self.by_id.setdefault(did, a)
+            self.by_id.setdefault(did.rsplit(".", 1)[-1], a)
+            ex = a.get_executable()
+            if ex:
+                self.by_exec.setdefault(os.path.basename(ex).lower(), a)
+
+    def find(self, w):
+        if w is None:
+            return None
+        if is_desktop(w):
+            return self.by_id.get("mangos-finder")
+        gtk_id = XLIB.get_string(w.get_xid(), "_GTK_APPLICATION_ID")
+        keys = [gtk_id or "", w.get_class_group_name() or "", w.get_class_instance_name() or ""]
+        for k in keys:
+            k = k.lower()
+            if not k:
+                continue
+            for table in (self.by_class, self.by_id, self.by_exec):
+                if k in table:
+                    return table[k]
+        return None
+
+    def name(self, w):
+        a = self.find(w)
+        if a is not None:
+            return a.get_name()
+        if w is None or is_desktop(w):
+            return "Mango Finder"
+        app = w.get_application()
+        n = (app.get_name() if app else "") or w.get_class_group_name() or w.get_name() or ""
+        return n[:1].upper() + n[1:]
+
+
+class GlobalMenu:
+    """The Mango menu, the app's name and the menus of the app in front,
+    all in one Gtk.MenuBar (so moving across them with a menu open works)."""
+
+    def __init__(self, bar):
+        self.bar = bar
+        self.mb = Gtk.MenuBar()
+        self.mb.set_pack_direction(Gtk.PackDirection.LTR)
+        self.names = AppNames()
+        self.logo = Gtk.MenuItem()
+        self.logo.get_style_context().add_class("mb-logo")
+        self.logo_img = Gtk.Image()
+        self.logo.add(self.logo_img)
+        self.logo.set_submenu(self.logo_menu())
+        self.app = Gtk.MenuItem(label="Mango Finder")
+        self.app.get_style_context().add_class("mb-app")
+        self.mb.append(self.logo); self.mb.append(self.app)
+        self.dynamic = []          # menu items of the current app
+        self.client = None         # Dbusmenu client (kept alive)
+        self.gmodel = None
+        self.window = None
+        self.token = 0
+        # menus of windows not in front stay subscribed: the global-menu module
+        # puts a menu back inside its window when nobody listens to it
+        self.keep = {}
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.set_logo()
+        Gtk.Settings.get_default().connect("notify::gtk-theme-name", lambda *_: self.set_logo())
+        Gtk.Settings.get_default().connect("notify::gtk-application-prefer-dark-theme", lambda *_: self.set_logo())
+        # The bar is the AppMenu registrar itself: apps tell it which menu
+        # belongs to which window. While the bar runs, apps leave their menus
+        # to it; if the bar stops, the name goes away and apps show their
+        # menus inside their windows again.
+        self.menus = {}            # xid → (service, path)
+        info = Gio.DBusNodeInfo.new_for_xml(REGISTRAR_XML)
+        self.bus.register_object("/com/canonical/AppMenu/Registrar", info.interfaces[0], self.on_reg_call, None, None)
+        Gio.bus_own_name_on_connection(self.bus, "com.canonical.AppMenu.Registrar",
+                                       Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT,
+                                       None, None)
+        self.bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                  "/org/freedesktop/DBus", None, Gio.DBusSignalFlags.NONE, self.on_owner)
+        self.screen = Wnck.Screen.get_default()
+        self.screen.connect("active-window-changed", lambda *_: self.on_active())
+        self.screen.connect("window-closed", self.on_closed)
+        self.screen.connect("window-opened", lambda s, w: GLib.timeout_add(1500, self.preload, w))
+        GLib.timeout_add(1500, lambda: [self.preload(w) for w in self.screen.get_windows()] and False)
+        GLib.idle_add(self.on_active)
+
+    def preload(self, w):
+        """Listen to the menus of every window, also those never in front."""
+        try:
+            xid = w.get_xid()
+        except Exception:
+            return False
+        if xid in self.keep:
+            return False
+        bus_name = XLIB.get_string(xid, "_GTK_UNIQUE_BUS_NAME")
+        path = XLIB.get_string(xid, "_GTK_MENUBAR_OBJECT_PATH")
+        if not bus_name or not path:
+            return False
+        kept = set()
+
+        def walk(m):
+            if m in kept:
+                return
+            kept.add(m)
+            m.connect("items-changed", lambda *_: walk(m))
+            for i in range(m.get_n_items()):
+                for link in (Gio.MENU_LINK_SECTION, Gio.MENU_LINK_SUBMENU):
+                    sub = m.get_item_link(i, link)
+                    if sub is not None and link == Gio.MENU_LINK_SECTION:
+                        walk(sub)
+        walk(Gio.DBusMenuModel.get(self.bus, bus_name, path))
+        self.keep[xid] = kept
+        return False
+
+    def on_closed(self, screen, w):
+        self.keep.pop(w.get_xid(), None)
+        if w == self.window:
+            GLib.idle_add(self.on_active)
+
+    def set_logo(self):
+        path = LOGO_ICON[is_dark()]
+        try:
+            self.logo_img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(path, 16, 16))
+        except GLib.Error:
+            self.logo_img.set_from_icon_name("start-here-symbolic", Gtk.IconSize.MENU)
+
+    def logo_menu(self):
+        m = Gtk.Menu()
+        try:
+            layout = ET.parse(LOGO_MENU).getroot().find("Layout")
+            entries = [(e.tag, (e.text or "").strip()) for e in layout]
+        except (OSError, ET.ParseError, TypeError):
+            entries = [("Filename", f) for f in sorted(os.listdir(LOGO_DIR))] if os.path.isdir(LOGO_DIR) else []
+        for tag, name in entries:
+            if tag == "Separator":
+                m.append(Gtk.SeparatorMenuItem())
+                continue
+            try:
+                a = Gio.DesktopAppInfo.new_from_filename(os.path.join(LOGO_DIR, name))
+            except TypeError:
+                a = None
+            if a is None:
+                continue
+            m.append(mitem(a.get_name(), lambda a=a: a.launch([], None)))
+        m.show_all()
+        return m
+
+    # ---- the app in front
+    def on_active(self):
+        w = self.screen.get_active_window()
+        if w is not None:
+            if w.get_window_type() in (Wnck.WindowType.DOCK, Wnck.WindowType.MENU, Wnck.WindowType.SPLASHSCREEN,
+                                       Wnck.WindowType.DROPDOWN_MENU if hasattr(Wnck.WindowType, "DROPDOWN_MENU")
+                                       else Wnck.WindowType.MENU):
+                return False
+            if w.is_skip_tasklist() and not is_desktop(w):
+                return False           # Control Center, Notification Center, Spotlight…
+        if w is not None and w == self.window:
+            return False
+        self.window = w
+        self.token += 1
+        self.app.set_label(self.names.name(w))
+        self.app.set_submenu(self.app_menu(w))
+        self.clear_dynamic()
+        if w is None or is_desktop(w):
+            self.static_menus()
+            return False
+        xids = [w.get_xid()]
+        t = w.get_transient()
+        if t is not None:
+            xids.append(t.get_xid())       # a dialog: the menus of its window
+        self.lookup(xids, self.token)
+        # apps publish their menus a moment after the window appears: look again
+        for delay in (400, 1200, 3000):
+            GLib.timeout_add(delay, self.retry, xids, self.token)
+        return False
+
+    def retry(self, xids, token):
+        if token == self.token and not self.dynamic and self.client is None and self.gmodel is None:
+            self.lookup(xids, token)
+        return False
+
+    def app_menu(self, w):
+        name = self.app.get_label()
+        m = Gtk.Menu()
+        a = self.names.find(w)
+        if w is None or is_desktop(w):
+            m.append(mitem(tr("About MangOS", "Informazioni su MangOS"), lambda: run(["mangos-about"])))
+            m.append(Gtk.SeparatorMenuItem())
+            m.append(mitem(tr("Settings…", "Impostazioni…"), lambda: run(["mangos-finder", "--preferences"])))
+            m.append(Gtk.SeparatorMenuItem())
+            m.append(mitem(tr("Empty Trash…", "Svuota il Cestino…"), lambda: run(["mangos-finder", "trash:///"])))
+            return m
+        if a is not None:
+            m.append(mitem(tr(f"New {name} Window", f"Nuova finestra di {name}"),
+                           lambda: a.launch([], Gdk.Display.get_default().get_app_launch_context())))
+            m.append(Gtk.SeparatorMenuItem())
+        m.append(mitem(tr(f"Hide {name}", f"Nascondi {name}"), lambda: self.hide_app(w)))
+        m.append(mitem(tr("Hide Others", "Nascondi altre"), lambda: self.hide_others(w)))
+        m.append(Gtk.SeparatorMenuItem())
+        m.append(mitem(tr(f"Quit {name}", f"Esci da {name}"), lambda: self.quit_app(w)))
+        return m
+
+    def app_windows(self, w):
+        app = w.get_application()
+        return [x for x in self.screen.get_windows() if x.get_application() == app
+                and x.get_window_type() == Wnck.WindowType.NORMAL] if app else [w]
+
+    def hide_app(self, w):
+        for x in self.app_windows(w):
+            x.minimize()
+
+    def hide_others(self, w):
+        mine = set(x.get_xid() for x in self.app_windows(w))
+        for x in self.screen.get_windows():
+            if x.get_window_type() == Wnck.WindowType.NORMAL and x.get_xid() not in mine:
+                x.minimize()
+
+    def quit_app(self, w):
+        t = Gtk.get_current_event_time() or GLib.get_monotonic_time() // 1000
+        for x in self.app_windows(w):
+            x.close(t)
+
+    def static_menus(self):
+        """The desktop is Mango Finder's, like on the Mac."""
+        go = Gtk.Menu()
+        for label, uri in ((tr("Recents", "Recenti"), "recent:///"),
+                           (tr("Documents", "Documenti"), GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS)),
+                           (tr("Desktop", "Scrivania"), GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)),
+                           (tr("Downloads", "Download"), GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)),
+                           (tr("Home", "Inizio"), GLib.get_home_dir()),
+                           (tr("Computer", "Computer"), "file:///"),
+                           (tr("Network", "Rete"), "network:///"),
+                           ("Mango Drop", None),
+                           (tr("Trash", "Cestino"), "trash:///")):
+            if label == "Mango Drop":
+                go.append(mitem(label, lambda: run(["mangos-drop"])))
+            elif uri:
+                go.append(mitem(label, lambda u=uri: run(["mangos-finder", u])))
+        go.append(Gtk.SeparatorMenuItem())
+        go.append(mitem(tr("Connect to Server…", "Connetti al server…"), lambda: run(["mangos-finder", "--connect"])))
+        fm = Gtk.Menu()
+        fm.append(mitem(tr("New Finder Window", "Nuova finestra di Finder"), lambda: run(["mangos-finder"])))
+        hm = Gtk.Menu()
+        hm.append(mitem(tr("MangOS Help", "Aiuto di MangOS"), lambda: run(["mangos-welcome"])))
+        self.add_dynamic([(tr("File", "Archivio"), fm), (tr("Go", "Vai"), go), (tr("Help", "Aiuto"), hm)])
+
+    def add_dynamic(self, pairs):
+        for label, sub in pairs:
+            it = Gtk.MenuItem(label=label)
+            it.set_submenu(sub)
+            self.mb.append(it)
+            self.dynamic.append(it)
+        self.mb.show_all()
+
+    def clear_dynamic(self):
+        for it in self.dynamic:
+            p = it.get_parent()
+            if p is not None:
+                p.remove(it)
+        self.dynamic = []
+        self.client = None
+        self.gmodel = None
+
+    def on_reg_call(self, conn, sender, path, iface, method, params, inv):
+        args = params.unpack()
+        if method == "RegisterWindow":
+            xid, obj = args
+            self.menus[xid] = (sender, obj)
+            inv.return_value(None)
+            self.emit_reg("WindowRegistered", GLib.Variant("(uso)", (xid, sender, obj)))
+            if self.window is not None and xid == self.window.get_xid() and not self.dynamic:
+                self.lookup([xid], self.token)
+        elif method == "UnregisterWindow":
+            self.menus.pop(args[0], None)
+            inv.return_value(None)
+            self.emit_reg("WindowUnregistered", GLib.Variant("(u)", (args[0],)))
+        elif method == "GetMenuForWindow":
+            inv.return_value(GLib.Variant("(so)", self.menus.get(args[0], ("", "/"))))
+        elif method == "GetMenus":
+            inv.return_value(GLib.Variant("(a(uso))", ([(x, sv, o) for x, (sv, o) in self.menus.items()],)))
+        else:
+            inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+    def emit_reg(self, name, params):
+        try:
+            self.bus.emit_signal(None, "/com/canonical/AppMenu/Registrar", "com.canonical.AppMenu.Registrar",
+                                 name, params)
+        except GLib.Error:
+            pass
+
+    def on_owner(self, conn, sender, path, iface, signal, params):
+        name, old, new = params.unpack()
+        if not new and name.startswith(":"):
+            for xid in [x for x, (sv, _o) in self.menus.items() if sv == name]:
+                self.menus.pop(xid, None)
+
+    def lookup(self, xids, token):
+        for xid in xids:
+            service, path = self.menus.get(xid, ("", "/"))
+            if service and path not in ("", "/") and DbusmenuGtk3 is not None:
+                self.use_dbusmenu(service, path, token)
+                return
+            if self.use_gmenu(xid, token):
+                return
+
+    def use_dbusmenu(self, service, path, token):
+        client = DbusmenuGtk3.Client.new(service, path)
+        self.client = client
+
+        def rebuild(*_):
+            if token != self.token or self.client is not client:
+                return
+            for it in self.dynamic:
+                if it.get_parent() is not None:
+                    it.get_parent().remove(it)
+            self.dynamic = []
+            root = client.get_root()
+            if root is None:
+                return
+            for child in root.get_children():
+                if not child.property_get_bool("visible") and child.property_exist("visible"):
+                    continue
+                gi_item = client.menuitem_get(child)
+                if gi_item is None:
+                    continue
+                if gi_item.get_parent() is not None:
+                    gi_item.get_parent().remove(gi_item)
+                self.mb.append(gi_item)
+                self.dynamic.append(gi_item)
+            self.mb.show_all()
+        client.connect("root-changed", rebuild)
+        client.connect("layout-updated", rebuild)
+        rebuild()
+
+    def use_gmenu(self, xid, token):
+        bus_name = XLIB.get_string(xid, "_GTK_UNIQUE_BUS_NAME")
+        menubar = XLIB.get_string(xid, "_GTK_MENUBAR_OBJECT_PATH")
+        if not bus_name or not menubar:
+            return False
+        model = Gio.DBusMenuModel.get(self.bus, bus_name, menubar)
+        for prefix, prop in (("app", "_GTK_APPLICATION_OBJECT_PATH"), ("win", "_GTK_WINDOW_OBJECT_PATH"),
+                             ("unity", "_UNITY_OBJECT_PATH")):
+            p = XLIB.get_string(xid, prop)
+            self.bar.insert_action_group(prefix, Gio.DBusActionGroup.get(self.bus, bus_name, p) if p else None)
+        self.gmodel = model
+        watched = set()
+        self.keep.setdefault(xid, set()).add(model)
+        groups = {pre: self.bar.get_action_group(pre) for pre in ("app", "win", "unity")}
+
+        def tops(m, acc):
+            """Top menus: items with a submenu, possibly inside (nested) sections."""
+            if m not in watched:
+                watched.add(m)        # also keeps this (sub)model subscribed
+                m.connect("items-changed", lambda *_: GLib.idle_add(rebuild))
+            for i in range(m.get_n_items()):
+                sub = m.get_item_link(i, Gio.MENU_LINK_SUBMENU)
+                label = m.get_item_attribute_value(i, Gio.MENU_ATTRIBUTE_LABEL, GLib.VariantType("s"))
+                if sub is not None and label is not None:
+                    sa = m.get_item_attribute_value(i, "submenu-action", GLib.VariantType("s"))
+                    acc.append((label.get_string(), sub, sa.get_string() if sa else None))
+                sec = m.get_item_link(i, Gio.MENU_LINK_SECTION)
+                if sec is not None:
+                    tops(sec, acc)
+            return acc
+
+        def opened(name, on):
+            # tell the app the menu is open, so it fills it (appmenu's "submenu-action")
+            pre, _, act = name.partition(".")
+            g = groups.get(pre)
+            if g is not None and act:
+                try:
+                    g.change_action_state(act, GLib.Variant("b", on))
+                except (GLib.Error, TypeError):
+                    pass
+
+        def rebuild(*_):
+            if token != self.token or self.gmodel is not model:
+                return False
+            for it in self.dynamic:
+                if it.get_parent() is not None:
+                    it.get_parent().remove(it)
+            self.dynamic = []
+            for label, sub, sa in tops(model, []):
+                it = Gtk.MenuItem.new_with_mnemonic(label)
+                menu = Gtk.Menu.new_from_model(sub)
+                it.set_submenu(menu)
+                if sa:
+                    menu.connect("show", lambda _m, n=sa: opened(n, True))
+                    menu.connect("hide", lambda _m, n=sa: opened(n, False))
+                    opened(sa, True)              # fill it once now, so it is ready at the first click
+                self.mb.append(it)
+                self.dynamic.append(it)
+            self.mb.show_all()
+            return False
+        model.get_n_items()       # starts the subscription; items-changed follows
+        rebuild()
+        return True
+
+
+REGISTRAR_XML = """<node><interface name="com.canonical.AppMenu.Registrar">
+<method name="RegisterWindow"><arg type="u" direction="in"/><arg type="o" direction="in"/></method>
+<method name="UnregisterWindow"><arg type="u" direction="in"/></method>
+<method name="GetMenuForWindow"><arg type="u" direction="in"/><arg type="s" direction="out"/><arg type="o" direction="out"/></method>
+<method name="GetMenus"><arg type="a(uso)" direction="out"/></method>
+<signal name="WindowRegistered"><arg type="u"/><arg type="s"/><arg type="o"/></signal>
+<signal name="WindowUnregistered"><arg type="u"/></signal>
+</interface></node>"""
+
+
+# ------------------------------------------------------------- tray ------
+WATCHER_XML = """<node><interface name="org.kde.StatusNotifierWatcher">
+<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
+<method name="RegisterStatusNotifierHost"><arg type="s" direction="in"/></method>
+<property name="RegisteredStatusNotifierItems" type="as" access="read"/>
+<property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
+<property name="ProtocolVersion" type="i" access="read"/>
+<signal name="StatusNotifierItemRegistered"><arg type="s"/></signal>
+<signal name="StatusNotifierItemUnregistered"><arg type="s"/></signal>
+<signal name="StatusNotifierHostRegistered"/>
+<signal name="StatusNotifierHostUnregistered"/>
+</interface></node>"""
+SNI = "org.kde.StatusNotifierItem"
+HIDE_ITEMS = ("nm-applet", "network", "xfce4-power-manager", "blueman")   # shown by the bar itself or the Control Center
+
+
+class Tray:
+    """StatusNotifierItem watcher + host: the icons other apps put in the
+    bar (LocalSend, KDE Connect, ...)."""
+
+    def __init__(self, box):
+        self.box = box
+        self.items = {}           # "busname/path" → (button, proxy-ish dict)
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        info = Gio.DBusNodeInfo.new_for_xml(WATCHER_XML)
+        self.reg = self.bus.register_object("/StatusNotifierWatcher", info.interfaces[0], self.on_call,
+                                            self.on_prop, None)
+        Gio.bus_own_name_on_connection(self.bus, "org.kde.StatusNotifierWatcher",
+                                       Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT,
+                                       lambda *_: self.emit("StatusNotifierHostRegistered", None), None)
+        Gio.bus_own_name_on_connection(self.bus, f"org.kde.StatusNotifierHost-{os.getpid()}",
+                                       Gio.BusNameOwnerFlags.NONE, None, None)
+        self.bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                                  "/org/freedesktop/DBus", None, Gio.DBusSignalFlags.NONE, self.on_owner)
+
+    def emit(self, name, params):
+        try:
+            self.bus.emit_signal(None, "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", name, params)
+        except GLib.Error:
+            pass
+
+    def on_prop(self, conn, sender, path, iface, prop):
+        if prop == "RegisteredStatusNotifierItems":
+            return GLib.Variant("as", list(self.items))
+        if prop == "IsStatusNotifierHostRegistered":
+            return GLib.Variant("b", True)
+        if prop == "ProtocolVersion":
+            return GLib.Variant("i", 0)
+        return None
+
+    def on_call(self, conn, sender, path, iface, method, params, inv):
+        if method == "RegisterStatusNotifierItem":
+            arg = params.unpack()[0]
+            if arg.startswith("/"):
+                bus_name, obj = sender, arg
+            else:
+                bus_name, obj = arg, "/StatusNotifierItem"
+            inv.return_value(None)
+            self.add(bus_name, obj)
+        elif method == "RegisterStatusNotifierHost":
+            inv.return_value(None)
+        else:
+            inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+    def on_owner(self, conn, sender, path, iface, signal, params):
+        name, old, new = params.unpack()
+        if new:
+            return
+        for key in [k for k in self.items if k.split("/", 1)[0] in (name, old)]:
+            self.remove(key)
+
+    def add(self, bus_name, obj):
+        key = bus_name + obj
+        if key in self.items:
+            return
+        b = bar_button(icon="image-missing")
+        b.set_no_show_all(True)
+        self.box.pack_start(b, False, False, 0)
+        self.items[key] = b
+        b.sni = (bus_name, obj)
+        b.props_ = {}
+        b.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        b.connect("button-press-event", self.on_click)
+        b.sub = self.bus.signal_subscribe(bus_name, SNI, None, obj, None, Gio.DBusSignalFlags.NONE,
+                                          lambda *a, k=key: self.refresh(k))
+        self.emit("StatusNotifierItemRegistered", GLib.Variant("(s)", (key,)))
+        self.refresh(key)
+
+    def remove(self, key):
+        b = self.items.pop(key, None)
+        if b is not None:
+            self.bus.signal_unsubscribe(b.sub)
+            b.destroy()
+            self.emit("StatusNotifierItemUnregistered", GLib.Variant("(s)", (key,)))
+
+    def refresh(self, key):
+        b = self.items.get(key)
+        if b is None:
+            return
+
+        def got(bus, res):
+            try:
+                props = bus.call_finish(res).unpack()[0]
+            except GLib.Error:
+                return
+            if key not in self.items:
+                return
+            b.props_ = props
+            self.show_item(b)
+        self.bus.call(b.sni[0], b.sni[1], "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (SNI,)),
+                      GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, 2000, None, got)
+
+    def show_item(self, b):
+        p = b.props_
+        ident = (p.get("Id") or "").lower()
+        if p.get("Status") == "Passive" or any(h in ident for h in HIDE_ITEMS):
+            b.hide(); return
+        name = p.get("IconName") or ""
+        theme_path = p.get("IconThemePath") or ""
+        set_ = False
+        if name:
+            if name.startswith("/") and os.path.exists(name):
+                try:
+                    b.img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(name, 16, 16)); set_ = True
+                except GLib.Error:
+                    pass
+            else:
+                theme = Gtk.IconTheme.get_default()
+                if theme_path and theme_path not in theme.get_search_path():
+                    theme.append_search_path(theme_path)
+                if theme.has_icon(name):
+                    b.img.set_from_icon_name(name, Gtk.IconSize.MENU); b.img.set_pixel_size(16); set_ = True
+        if not set_ and p.get("IconPixmap"):
+            pix = self.pixmap(p["IconPixmap"])
+            if pix is not None:
+                b.img.set_from_pixbuf(pix); set_ = True
+        if not set_:
+            b.img.set_from_icon_name("application-x-executable-symbolic", Gtk.IconSize.MENU)
+        tip = p.get("ToolTip")
+        title = (tip[2] if isinstance(tip, tuple) and len(tip) > 2 and tip[2] else "") or p.get("Title") or ""
+        b.set_tooltip_text(title or None)
+        b.show(); b.get_child().show_all()
+
+    @staticmethod
+    def pixmap(pixmaps):
+        best = None
+        for w, h, data in pixmaps:
+            if w and h and (best is None or abs(w - 16) < abs(best[0] - 16) or (w >= 16 and best[0] < 16)):
+                best = (w, h, bytes(data))
+        if best is None:
+            return None
+        w, h, data = best
+        # ARGB32 in network byte order → RGBA
+        rgba = bytearray(len(data))
+        rgba[0::4] = data[1::4]; rgba[1::4] = data[2::4]; rgba[2::4] = data[3::4]; rgba[3::4] = data[0::4]
+        pb = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(rgba)), GdkPixbuf.Colorspace.RGB, True, 8, w, h, w * 4)
+        return pb.scale_simple(16, 16, GdkPixbuf.InterpType.BILINEAR) if (w, h) != (16, 16) else pb
+
+    def on_click(self, b, ev):
+        if ev.type != Gdk.EventType.BUTTON_PRESS:
+            return True
+        p = b.props_
+        bus_name, obj = b.sni
+        menu_path = p.get("Menu")
+        x, y = int(ev.x_root), int(ev.y_root)
+        if ev.button == 1 and not p.get("ItemIsMenu", False):
+            self.bus.call(bus_name, obj, SNI, "Activate", GLib.Variant("(ii)", (x, y)), None,
+                          Gio.DBusCallFlags.NONE, 2000, None, None)
+            return True
+        if ev.button == 2:
+            self.bus.call(bus_name, obj, SNI, "SecondaryActivate", GLib.Variant("(ii)", (x, y)), None,
+                          Gio.DBusCallFlags.NONE, 2000, None, None)
+            return True
+        if menu_path and DbusmenuGtk3 is not None:
+            m = DbusmenuGtk3.Menu.new(bus_name, menu_path)
+            b.menu = m                    # keep it alive while open
+            m.attach_to_widget(b, None)
+            # the menu's items arrive over D-Bus: show it once they are there
+            GLib.timeout_add(120, lambda: (menu_at(m, b), False)[1])
+        else:
+            self.bus.call(bus_name, obj, SNI, "ContextMenu", GLib.Variant("(ii)", (x, y)), None,
+                          Gio.DBusCallFlags.NONE, 2000, None, None)
+        return True
+
+
+# ------------------------------------------------------------ status -----
+class WiFi:
+    def __init__(self, box):
+        self.btn = bar_button("network-wireless-offline-symbolic", tooltip="Wi-Fi")
+        self.btn.connect("clicked", self.open_menu)
+        box.pack_start(self.btn, False, False, 0)
+        self.client = None
+        if NM is None:
+            self.btn.set_no_show_all(True); self.btn.hide(); return
+        try:
+            self.client = NM.Client.new(None)
+        except GLib.Error:
+            self.btn.set_no_show_all(True); self.btn.hide(); return
+        for sig in ("notify::primary-connection", "notify::wireless-enabled", "notify::state",
+                    "device-added", "device-removed", "notify::active-connections"):
+            self.client.connect(sig, lambda *_: self.update())
+        GLib.timeout_add_seconds(10, lambda: (self.update(), True)[1])
+        self.update()
+
+    def wifi_dev(self):
+        for d in self.client.get_devices() if self.client else []:
+            if d.get_device_type() == NM.DeviceType.WIFI:
+                return d
+        return None
+
+    @staticmethod
+    def level_icon(strength):
+        if strength >= 75: return "network-wireless-signal-excellent-symbolic"
+        if strength >= 50: return "network-wireless-signal-good-symbolic"
+        if strength >= 25: return "network-wireless-signal-ok-symbolic"
+        return "network-wireless-signal-weak-symbolic"
+
+    def update(self):
+        c = self.client
+        if c is None:
+            return
+        dev = self.wifi_dev()
+        prim = c.get_primary_connection()
+        icon, tip = "network-wireless-offline-symbolic", tr("Wi-Fi: off", "Wi-Fi: spento")
+        if prim is not None and prim.get_connection_type() == "802-3-ethernet":
+            icon, tip = "network-wired-symbolic", tr("Ethernet connected", "Ethernet collegato")
+        elif dev is not None and c.wireless_get_enabled():
+            ap = dev.get_active_access_point()
+            if ap is not None:
+                icon = self.level_icon(ap.get_strength())
+                tip = "Wi-Fi: " + self.ssid(ap)
+            elif dev.get_state() in (NM.DeviceState.PREPARE, NM.DeviceState.CONFIG, NM.DeviceState.NEED_AUTH,
+                                     NM.DeviceState.IP_CONFIG, NM.DeviceState.IP_CHECK):
+                icon, tip = "network-wireless-acquiring-symbolic", tr("Connecting…", "Connessione…")
+            else:
+                icon, tip = "network-wireless-signal-none-symbolic", tr("Wi-Fi: not connected", "Wi-Fi: non connesso")
+        elif dev is None and prim is None:
+            icon, tip = "network-offline-symbolic", tr("Not connected", "Non connesso")
+        self.btn.img.set_from_icon_name(icon, Gtk.IconSize.MENU)
+        self.btn.set_tooltip_text(tip)
+
+    @staticmethod
+    def ssid(ap):
+        s = ap.get_ssid()
+        return NM.utils_ssid_to_utf8(s.get_data()) if s else ""
+
+    def open_menu(self, btn):
+        m = Gtk.Menu()
+        c = self.client
+        dev = self.wifi_dev()
+        on = c.wireless_get_enabled() if c else False
+        if dev is not None:
+            t = Gtk.CheckMenuItem(label="Wi-Fi")
+            t.set_active(on)
+            t.connect("toggled", lambda it: run(["nmcli", "radio", "wifi", "on" if it.get_active() else "off"]))
+            m.append(t)
+        if dev is not None and on:
+            try:
+                dev.request_scan_async(None, None, None)
+            except (GLib.Error, TypeError):
+                pass
+            m.append(Gtk.SeparatorMenuItem())
+            active = dev.get_active_access_point()
+            known = {}
+            for con in c.get_connections():
+                sw = con.get_setting_wireless()
+                if sw is not None and sw.get_ssid() is not None:
+                    known[NM.utils_ssid_to_utf8(sw.get_ssid().get_data())] = con
+            best = {}
+            for ap in dev.get_access_points():
+                name = self.ssid(ap)
+                if name and (name not in best or ap.get_strength() > best[name].get_strength()):
+                    best[name] = ap
+            aps = sorted(best.values(), key=lambda a: (a != active and self.ssid(a) not in known, -a.get_strength()))
+            if not aps:
+                m.append(mitem(tr("Looking for networks…", "Ricerca reti…"), sensitive=False))
+            if known and any(self.ssid(a) in known for a in aps):
+                m.append(mitem(tr("Known networks", "Reti conosciute"), sensitive=False))
+            shown_other = False
+            for ap in aps[:14]:
+                name = self.ssid(ap)
+                if name not in known and not shown_other:
+                    m.append(mitem(tr("Other networks", "Altre reti"), sensitive=False)); shown_other = True
+                it = Gtk.MenuItem()
+                bx = Gtk.Box(spacing=8)
+                bx.pack_start(Gtk.Image.new_from_icon_name(self.level_icon(ap.get_strength()), Gtk.IconSize.MENU),
+                              False, False, 0)
+                lab = Gtk.Label(label=name, xalign=0)
+                if active is not None and ap.get_bssid() == active.get_bssid():
+                    lab.set_markup(f"<b>{GLib.markup_escape_text(name)}</b>")
+                bx.pack_start(lab, True, True, 0)
+                if ap.get_flags() & getattr(NM, "80211ApFlags").PRIVACY or ap.get_rsn_flags() or ap.get_wpa_flags():
+                    bx.pack_end(Gtk.Image.new_from_icon_name("changes-prevent-symbolic", Gtk.IconSize.MENU),
+                                False, False, 0)
+                it.add(bx)
+                it.connect("activate", lambda _i, ap=ap, name=name: self.join(dev, ap, known.get(name)))
+                m.append(it)
+        m.append(Gtk.SeparatorMenuItem())
+        m.append(mitem(tr("Network Settings…", "Impostazioni di rete…"), lambda: run(["mangos-network"])))
+        menu_at(m, btn)
+
+    def join(self, dev, ap, con):
+        if con is not None:
+            self.client.activate_connection_async(con, dev, ap.get_path(), None, None, None)
+        else:
+            # NetworkManager asks the password through the secret agent (the network applet)
+            self.client.add_and_activate_connection_async(None, dev, ap.get_path(), None, None, None)
+
+
+class Volume(Dropdown):
+    def __init__(self, box):
+        super().__init__()
+        self.btn = bar_button("audio-volume-high-symbolic", tooltip=tr("Sound", "Suono"))
+        self.btn.connect("clicked", lambda b: self.toggle(b))
+        box.pack_start(self.btn, False, False, 0)
+        self.level, self.muted = None, False
+        self.pending = None
+        self.subscribe()
+        self.update()
+
+    def subscribe(self):
+        if not shutil.which("pactl"):
+            return
+        try:
+            self.sub = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True)
+        except OSError:
+            return
+        GLib.io_add_watch(self.sub.stdout, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, self.on_event)
+
+    def on_event(self, src, cond):
+        line = src.readline() if cond & GLib.IO_IN else ""
+        if not line:
+            GLib.timeout_add_seconds(3, lambda: (self.subscribe(), False)[1])
+            return False
+        if "sink" in line or "server" in line:
+            if self.pending is None:
+                self.pending = GLib.timeout_add(120, self.update)
+        return True
+
+    def read(self):
+        v = out(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])
+        mu = out(["pactl", "get-sink-mute", "@DEFAULT_SINK@"])
+        m = re.search(r"(\d+)%", v)
+        return (int(m.group(1)) if m else None), ("yes" in mu.lower() or "sì" in mu.lower())
+
+    def update(self):
+        self.pending = None
+        self.level, self.muted = self.read()
+        lv = self.level
+        if lv is None:
+            icon = "audio-volume-muted-symbolic"
+        elif self.muted or lv == 0:
+            icon = "audio-volume-muted-symbolic"
+        elif lv < 34:
+            icon = "audio-volume-low-symbolic"
+        elif lv < 67:
+            icon = "audio-volume-medium-symbolic"
+        else:
+            icon = "audio-volume-high-symbolic"
+        self.btn.img.set_from_icon_name(icon, Gtk.IconSize.MENU)
+        self.btn.set_tooltip_text(tr("Sound", "Suono") + (f": {lv} %" if lv is not None else ""))
+        if self.get_visible() and hasattr(self, "scale") and not self.scale.has_grab():
+            self.scale.handler_block(self.scale_h); self.scale.set_value(lv or 0); self.scale.handler_unblock(self.scale_h)
+        return False
+
+    def sinks(self):
+        try:
+            data = json.loads(out(["pactl", "-f", "json", "list", "sinks"]) or "[]")
+        except ValueError:
+            data = []
+        default = out(["pactl", "get-default-sink"]).strip()
+        seen, res = set(), []
+        for s in data:
+            n = s.get("name", "")
+            if n and n not in seen:
+                seen.add(n)
+                res.append((n, s.get("description") or n, n == default))
+        return res
+
+    def fill(self):
+        self.clear()
+        self.title(tr("Sound", "Suono"))
+        row = Gtk.Box(spacing=6)
+        mute = Gtk.Button(image=Gtk.Image.new_from_icon_name(
+            "audio-volume-muted-symbolic" if self.muted else "audio-volume-high-symbolic", Gtk.IconSize.MENU),
+            relief=Gtk.ReliefStyle.NONE)
+        mute.set_tooltip_text(tr("Mute", "Muto"))
+        mute.connect("clicked", lambda *_: (run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"]),
+                                            GLib.timeout_add(150, lambda: (self.fill(), self.show_all(), False)[2])))
+        row.pack_start(mute, False, False, 0)
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.scale.set_draw_value(False); self.scale.set_hexpand(True)
+        self.scale.set_value(self.level or 0)
+        self.scale_h = self.scale.connect("value-changed", lambda s: run(
+            ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{int(s.get_value())}%"]))
+        row.pack_start(self.scale, True, True, 0)
+        self.box.pack_start(row, False, False, 0)
+        sinks = self.sinks()
+        if len(sinks) > 1:
+            self.sep()
+            self.dim(tr("Output", "Uscita"))
+            for name, desc, cur in sinks:
+                self.row(desc, lambda n=name: run(["pactl", "set-default-sink", n]),
+                         icon="audio-speakers-symbolic", check=cur)
+        self.sep()
+        self.row(tr("Sound Settings…", "Impostazioni audio…"), lambda: run(["pavucontrol"]))
+
+
+class Battery(Dropdown):
+    def __init__(self, box, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.btn = bar_button("battery-missing-symbolic", label="", tooltip=tr("Battery", "Batteria"))
+        self.btn.connect("clicked", lambda b: self.toggle(b))
+        box.pack_start(self.btn, False, False, 0)
+        self.btn.set_no_show_all(True)
+        self.dev = None
+        if UPowerGlib is None:
+            return
+        try:
+            self.client = UPowerGlib.Client.new()
+            self.dev = self.client.get_display_device()
+        except (GLib.Error, TypeError):
+            self.dev = None
+        if self.dev is not None:
+            self.dev.connect("notify", lambda *_: GLib.idle_add(self.update))
+        self.update()
+
+    def update(self):
+        d = self.dev
+        if d is None or not d.props.is_present or d.props.kind != UPowerGlib.DeviceKind.BATTERY:
+            self.btn.hide(); return False
+        pct = int(round(d.props.percentage))
+        self.btn.img.set_from_icon_name(d.props.icon_name or "battery-good-symbolic", Gtk.IconSize.MENU)
+        self.btn.lab.set_text(f"{pct} %")
+        self.btn.lab.set_visible(bool(self.cfg["battery_percent"]))
+        self.btn.set_tooltip_text(tr("Battery", "Batteria") + f": {pct} %")
+        self.btn.show(); self.btn.get_child().show(); self.btn.img.show()
+        return False
+
+    @staticmethod
+    def hm(secs):
+        h, m = secs // 3600, (secs % 3600) // 60
+        return f"{h}:{m:02d}"
+
+    def fill(self):
+        self.clear()
+        d = self.dev
+        pct = int(round(d.props.percentage))
+        self.title(tr("Battery", "Batteria"), Gtk.Label(label=f"{pct} %"))
+        st = d.props.state
+        S = UPowerGlib.DeviceState
+        if st == S.CHARGING:
+            t = d.props.time_to_full
+            self.dim(tr("Charging", "In carica") + (tr(f", full in {self.hm(t)}", f", piena tra {self.hm(t)}") if t else ""))
+            self.dim(tr("Power source: power adapter", "Alimentazione: alimentatore"))
+        elif st in (S.FULLY_CHARGED, S.PENDING_CHARGE):
+            self.dim(tr("Fully charged" if st == S.FULLY_CHARGED else "Not charging",
+                        "Carica completa" if st == S.FULLY_CHARGED else "Non in carica"))
+            self.dim(tr("Power source: power adapter", "Alimentazione: alimentatore"))
+        else:
+            t = d.props.time_to_empty
+            if t:
+                self.dim(tr(f"{self.hm(t)} remaining", f"{self.hm(t)} rimanenti"))
+            self.dim(tr("Power source: battery", "Alimentazione: batteria"))
+        self.sep()
+        self.row(tr("Battery Settings…", "Impostazioni batteria…"), lambda: run(["xfce4-power-manager-settings"]))
+
+
+class Clock:
+    def __init__(self, box, cfg):
+        self.cfg = cfg
+        self.btn = bar_button(label=" ", tooltip=None)
+        self.btn.lab.get_style_context().add_class("mb-clock")
+        self.btn.lab.set_no_show_all(False)
+        self.btn.connect("clicked", lambda *_: run(["mangos-notifications"]))
+        box.pack_start(self.btn, False, False, 0)
+        self.tick()
+
+    def fmt(self):
+        c = self.cfg
+        parts = []
+        if c["clock_weekday"]:
+            parts.append("%a")
+        if c["clock_date"]:
+            parts.append("%-d %b")
+        t = ("%H:%M" if c["clock_24h"] else "%-I:%M") + (":%S" if c["clock_seconds"] else "")
+        if not c["clock_24h"]:
+            t += " %p"
+        return " ".join(parts) + ("  " if parts else "") + t
+
+    def tick(self):
+        now = datetime.datetime.now()
+        self.btn.lab.set_text(now.strftime(self.fmt()))
+        self.btn.set_tooltip_text(now.strftime("%A %-d %B %Y"))
+        delay = 1000 - now.microsecond // 1000 if self.cfg["clock_seconds"] else (60 - now.second) * 1000 - now.microsecond // 1000
+        GLib.timeout_add(max(delay, 50), self.tick)
+        return False
+
+
+# ---------------------------------------------------------------- bar -----
+class Bar(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL, title="MangOS menu bar")
+        self.set_application(app)
+        self.set_wmclass("mangos-menubar", "Mangos-menubar")
+        self.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        self.set_decorated(False); self.set_resizable(False)
+        self.set_skip_taskbar_hint(True); self.set_skip_pager_hint(True)
+        self.set_keep_above(True); self.stick()
+        self.set_accept_focus(False)
+        self.get_style_context().add_class("mb-bar")
+        vis = self.get_screen().get_rgba_visual()
+        if vis is not None and self.get_screen().is_composited():
+            self.set_visual(vis)
+        else:      # no compositor: a see-through colour would come out darker
+            self.get_style_context().add_class("mb-solid")
+        self.cfg = load_cfg()
+        row = Gtk.Box()
+        row.set_size_request(-1, H)
+        self.add(row)
+        self.gm = GlobalMenu(self)
+        row.pack_start(self.gm.mb, False, False, 0)
+        right = Gtk.Box(spacing=0)
+        right.set_margin_end(6)
+        row.pack_end(right, False, False, 0)
+        tray_box = Gtk.Box(spacing=0)
+        right.pack_start(tray_box, False, False, 0)
+        self.tray = Tray(tray_box)
+        self.battery = Battery(right, self.cfg)
+        self.wifi = WiFi(right)
+        self.volume = Volume(right)
+        cc = bar_button(None, tooltip=tr("Control Center", "Centro di controllo"))
+        cc.img = Gtk.Image(); cc.get_child().pack_start(cc.img, False, False, 0)
+        self.cc = cc
+        cc.connect("clicked", self.open_cc)
+        right.pack_start(cc, False, False, 0)
+        sp = bar_button("system-search-symbolic", tooltip="Spotlight")
+        sp.connect("clicked", lambda *_: run(["mangos-spotlight"]))
+        right.pack_start(sp, False, False, 0)
+        self.clock = Clock(right, self.cfg)
+        self.set_cc_icon()
+        s = Gtk.Settings.get_default()
+        s.connect("notify::gtk-theme-name", lambda *_: self.set_cc_icon())
+        s.connect("notify::gtk-application-prefer-dark-theme", lambda *_: self.set_cc_icon())
+        scr = Gdk.Screen.get_default()
+        scr.connect("monitors-changed", lambda *_: GLib.timeout_add(300, self.place))
+        scr.connect("size-changed", lambda *_: GLib.timeout_add(300, self.place))
+        self.connect("realize", lambda *_: self.place())
+        self.mon = Gio.File.new_for_path(CFG).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.mon.connect("changed", lambda *_: GLib.timeout_add(150, self.reload_cfg))
+        self.show_all()
+        self.place()
+
+    def reload_cfg(self):
+        self.cfg.update(load_cfg())
+        self.battery.update()
+        self.clock.btn.lab.set_text(datetime.datetime.now().strftime(self.clock.fmt()))
+        return False
+
+    def set_cc_icon(self):
+        self.cc.img.set_from_icon_name("mangos-control-center-dark" if is_dark() else "mangos-control-center-light",
+                                       Gtk.IconSize.MENU)
+        self.cc.img.set_pixel_size(16)
+
+    def open_cc(self, btn):
+        if Dropdown.current is not None:
+            Dropdown.current.close_dd()
+        win = btn.get_window()
+        ox = win.get_origin()[1]
+        a = btn.get_allocation()
+        run(["mangos-control-center", "--at", str(ox + a.x + a.width // 2)])
+
+    def place(self):
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        g = mon.get_geometry()
+        self.set_size_request(g.width, H)
+        self.resize(g.width, H)
+        self.move(g.x, g.y)
+        win = self.get_window()
+        if win is not None and XLIB.ok:
+            sc = mon.get_scale_factor()
+            # reserve the bar's strip at the top: maximized windows and the desktop stay below it
+            x0, x1 = g.x * sc, (g.x + g.width) * sc - 1
+            xid = win.get_xid()
+            XLIB.set_cardinals(xid, "_NET_WM_STRUT_PARTIAL", [0, 0, (g.y + H) * sc, 0, 0, 0, 0, 0, x0, x1, 0, 0])
+            XLIB.set_cardinals(xid, "_NET_WM_STRUT", [0, 0, (g.y + H) * sc, 0])
+        return False
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.mangos.MenuBar", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.bar = None
+
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        if "--preferences" in args:
+            prefs_dialog(self)
+            return 0
+        if self.bar is None:
+            css = Gtk.CssProvider(); css.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                                     Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            self.bar = Bar(self)
+            self.hold()
+        return 0
+
+
+def prefs_dialog(app=None):
+    from mangos import load_css
+    load_css()
+    c = load_cfg()
+    d = Gtk.Window(title=tr("Top Bar", "Barra in alto"))
+    d.set_icon_name("go-top-symbolic")
+    d.set_position(Gtk.WindowPosition.CENTER); d.set_resizable(False)
+    if app is not None:
+        app.add_window(d)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=18)
+    d.add(box)
+
+    def sw(key, label):
+        r = Gtk.Box(spacing=12)
+        r.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+        s = Gtk.Switch(active=bool(c[key]), valign=Gtk.Align.CENTER)
+
+        def changed(s, _p):
+            c[key] = s.get_active(); save_cfg(c)
+        s.connect("notify::active", changed)
+        r.pack_end(s, False, False, 0)
+        box.pack_start(r, False, False, 0)
+    h = Gtk.Label(xalign=0); h.set_markup("<b>" + tr("Clock", "Orologio") + "</b>")
+    box.pack_start(h, False, False, 0)
+    sw("clock_weekday", tr("Show the day of the week", "Mostra il giorno della settimana"))
+    sw("clock_date", tr("Show the date", "Mostra la data"))
+    sw("clock_24h", tr("24-hour clock", "Formato 24 ore"))
+    sw("clock_seconds", tr("Show seconds", "Mostra i secondi"))
+    h = Gtk.Label(xalign=0); h.set_markup("<b>" + tr("Battery", "Batteria") + "</b>")
+    box.pack_start(h, False, False, 0)
+    sw("battery_percent", tr("Show the percentage", "Mostra la percentuale"))
+    note = Gtk.Label(label=tr("Changes apply at once.", "Le modifiche si applicano subito."), xalign=0)
+    note.get_style_context().add_class("mangos-subtitle")
+    box.pack_start(note, False, False, 0)
+    d.show_all()
+    if app is None:
+        d.connect("destroy", Gtk.main_quit); Gtk.main()
+
+
+if __name__ == "__main__":
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__); sys.exit(0)
+    if "--preferences" in sys.argv[1:]:
+        # a separate small window, not inside the running bar
+        prefs_dialog(); sys.exit(0)
+    sys.exit(App().run(sys.argv))

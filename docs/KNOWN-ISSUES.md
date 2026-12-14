@@ -85,17 +85,31 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
 
 - Window **bottom corners are square**: the XFCE window manager rounds only the
   title bar. Full rounded corners would need picom, too heavy for GMA graphics.
-- With no window focused, the global menu shows "Xfdesktop" where macOS
-  shows "Finder".
-- The **global menu** shows menus for GTK apps (Thunar, Terminal, settings);
-  Firefox, VLC and the ArtCraft apps keep their menus inside the window.
+- The **top bar** is MangOS's own (`mangos-menubar`, since 0.5), no longer
+  the Xfce panel. With the desktop in front it shows "Mango Finder" and its
+  menus, like the Mac. If the bar crashes 3 times within 2 minutes, the Xfce
+  panel comes back for that session (log: ~/.cache/mangos/menubar.log).
+- The **global menu** shows the menus of GTK 3 apps with a classic menu bar
+  (tried with a test app; Terminal and the others: to check on the Mac).
+  Firefox, VLC,
+  Flatpak and the ArtCraft apps keep their menus inside the window; apps
+  without a menu bar get the app menu only (Hide, Hide Others, Quit). The
+  bar is the menu registrar itself: if it is not running, apps show their
+  menus inside their windows again.
+- **Status icons** in the top bar: apps that use StatusNotifierItem
+  (LocalSend, KDE Connect, Discord, Nextcloud…) appear there. Old-style tray
+  icons (XEmbed: nm-applet, print queue) are not shown; Wi-Fi, sound and
+  battery have their own icons and Bluetooth is in Control Center.
+- **Volume keys** now go through `mangos-volume` (with the same bubble as
+  brightness); before 0.5 the panel's sound plugin handled them.
 - **Mac-style extras.** Cmd+Space opens **Spotlight** (Launchpad: F4 or the
   dock); **F3** or **Ctrl+Up** open **Mission Control** (F3 no longer means
   "find next" in Firefox: use Cmd+G); the bottom-left corner opens Mission
   Control and the bottom-right shows the desktop (Settings > Hot Corners).
   Mission Control shows minimised windows as their icon.
-- **AirDrop** is LocalSend, which must be installed on the other device too;
-  it does not talk to Apple's AirDrop. **iPhone & Android** uses KDE Connect,
+- **Mango Drop** (was "AirDrop") puts LocalSend and Quick Share in one
+  window. It does **not** talk to Apple's AirDrop: iPhones and Macs need the
+  free LocalSend app. **iPhone & Android** uses KDE Connect,
   installed on request (about 150 MB); its iPhone app has fewer features.
 - **Night Shift** follows sunset and sunrise for the time zone's main city.
 - **Cmd+C in Terminal** sends Ctrl+C (interrupt), as on any Linux; copy with
@@ -234,11 +248,20 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   (newest first; remove one or Clear All), plus Do Not Disturb. The history
   is xfce4-notifyd's log (last 200 notifications), now on by default.
 
-## AirDrop (LocalSend)
+## Mango Drop (LocalSend, Quick Share)
 
+- **Quick Share** for Android uses Packet (io.github.nozwock.Packet, from
+  Flathub, installed on request: a few MB plus the GNOME runtime the first
+  time, up to ~300 MB). RQuickShare was planned, but its GitHub downloads
+  could not be fetched and checked from the build machine, while Flathub's are
+  signed. Quick Share needs Bluetooth to find the phone: the MacBook4,1 has
+  Bluetooth 2.0 without Low Energy, so Android phones may not see it; then use
+  LocalSend (an app on the phone too). Not yet tried with a real phone.
+- "Receive from phone" shows a QR code for localsend.org/download, so the
+  phone can get LocalSend; files arrive in Downloads.
 - On the MacBook (GMA X3100) LocalSend opened and closed at once. Most
   likely cause: LocalSend is a Flutter app and wants OpenGL 3; the GMA X3100
-  has 2.1. AirDrop (Control Center, Settings, Launchpad) now starts it
+  has 2.1. Mango Drop (Control Center, Settings, Launchpad) starts it
   through /usr/lib/mangos/run-gl-safe: on graphics below OpenGL 3, or when it
   closes by itself within 10 seconds, it is started again drawn by the
   processor (LIBGL_ALWAYS_SOFTWARE=1), and that is remembered. Its output is

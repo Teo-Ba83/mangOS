@@ -17,6 +17,9 @@
       <property name="&lt;Primary&gt;&lt;Alt&gt;l" type="string" value="xflock4"/>
       <property name="XF86MonBrightnessUp" type="string" value="mangos-brightness up"/>
       <property name="XF86MonBrightnessDown" type="string" value="mangos-brightness down"/>
+      <property name="XF86AudioRaiseVolume" type="string" value="mangos-volume up"/>
+      <property name="XF86AudioLowerVolume" type="string" value="mangos-volume down"/>
+      <property name="XF86AudioMute" type="string" value="mangos-volume mute"/>
     </property>
   </property>
 </channel>

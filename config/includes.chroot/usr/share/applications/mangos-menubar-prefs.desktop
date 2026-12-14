@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Top Bar
+Name[it]=Barra in alto
+Comment=Clock and battery in the MangOS menu bar
+Comment[it]=Orologio e batteria nella barra in alto di MangOS
+Exec=mangos-menubar --preferences
+Icon=go-top-symbolic
+Terminal=false
+NoDisplay=true
+StartupWMClass=Mangos-menubar

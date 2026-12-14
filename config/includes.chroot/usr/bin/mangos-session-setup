@@ -48,6 +48,10 @@ ks '<Primary><Shift>4' 'mangos-screenshot area' 'xfce4-screenshooter -r -s Pictu
 ks '<Primary><Shift>5' 'mangos-screenshot tool' 'xfce4-screenshooter'
 ks XF86MonBrightnessUp 'mangos-brightness up' 'brightnessctl -q set +10%'
 ks XF86MonBrightnessDown 'mangos-brightness down' 'brightnessctl -q set 10%-'
+# volume keys (0.5): the old panel's sound plugin handled them by itself
+ks XF86AudioRaiseVolume 'mangos-volume up'
+ks XF86AudioLowerVolume 'mangos-volume down'
+ks XF86AudioMute 'mangos-volume mute'
 
 # Quick Look in the Finder: Space (and right-click > Quick Look).
 QL_ID=1700000000000001-mangos-quicklook
@@ -164,4 +168,12 @@ if $live; then
   fi
 elif [ ! -e "$cfg/welcome-done" ]; then
   mangos-welcome &
+fi
+
+# The MangOS menu bar replaces the Xfce panel (0.5). A session started by an
+# older MangOS (or a saved one) may still run the panel: quit it and start
+# the bar, unless the bar's starter already fell back to the panel.
+if command -v mangos-menubar >/dev/null && ! pgrep -u "$(id -u)" -f 'mangos-menubar-session' >/dev/null 2>&1; then
+  if pgrep -u "$(id -u)" -x xfce4-panel >/dev/null 2>&1; then xfce4-panel --quit 2>/dev/null || true; sleep 1; fi
+  (setsid mangos-menubar-session >/dev/null 2>&1 &)
 fi

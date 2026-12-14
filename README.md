@@ -28,10 +28,11 @@ beta builds.
 |---|---|
 | Base | Debian 13 stable, amd64, live-build |
 | Desktop | XFCE 4.20 + Plank dock, WhiteSur theme (light/dark), Inter font |
-| Top bar | MangOS logo menu, global app menu, tray, sound, battery, clock |
+| Top bar | MangOS's own menu bar (`mangos-menubar`): Mango menu, app name and global menu, status icons, Wi-Fi, sound, battery, Control Center, Spotlight, clock and Notification Center |
+| Mango Drop | send and receive files: LocalSend (iPhone, Mac, Windows, Android) and Quick Share (Android), "Receive from phone" with a QR code; not compatible with Apple's AirDrop |
 | Launchpad | full-screen app grid with search (rofi): dock icon or F4 |
 | Spotlight | Cmd+Space: apps, files, calculator, web search |
-| Control Center | top-bar icon: Wi-Fi, Bluetooth, AirDrop (LocalSend), Do Not Disturb, Dark Mode, Night Shift, brightness, volume |
+| Control Center | top-bar icon: Wi-Fi, Bluetooth, Mango Drop, Do Not Disturb, Dark Mode, Night Shift, brightness, volume |
 | Mission Control | F3, Ctrl+Up or a hot corner; Quick Look with Space in the Finder; screenshots on the Desktop (Cmd+Shift+3/4/5) |
 | Keyboard | Command key works like on a Mac (keyd): Cmd+C/V/X/Z/Q/W/Tab/Space |
 | Trackpad | tap to click, natural scrolling, two-finger right click |

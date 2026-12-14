@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Mango Drop
+Name[it]=Mango Drop
+GenericName=File Sharing
+GenericName[it]=Condivisione file
+Comment=Send and receive files with nearby iPhone, Android, Mac and Windows devices
+Comment[it]=Invia e ricevi file con iPhone, Android, Mac e Windows vicini
+Exec=mangos-drop
+Icon=folder-publicshare
+Terminal=false
+Categories=Network;FileTransfer;X-MangOS-Launchpad;
+Keywords=drop;airdrop;localsend;quick share;quickshare;share;send;receive;phone;condividi;invia;ricevi;telefono;
+StartupNotify=true
+StartupWMClass=Mangos-drop
+Actions=receive;
+
+[Desktop Action receive]
+Name=Receive from Phone
+Name[it]=Ricevi dal telefono
+Exec=mangos-drop --receive

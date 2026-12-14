@@ -1,0 +1,26 @@
+#!/bin/sh
+# MangOS sound volume, for the Mac volume keys (F3/F4/F5) and scripts.
+# usage: mangos-volume up | down | mute | get
+# Before 0.5 the old panel's sound plugin handled these keys; now the MangOS
+# menu bar shows the level and this shows the bubble, like the brightness keys.
+STEP=6
+SINK=@DEFAULT_SINK@
+level() { pactl get-sink-volume $SINK 2>/dev/null | grep -o '[0-9]*%' | head -1 | tr -d %; }
+muted() { pactl get-sink-mute $SINK 2>/dev/null | grep -qiE 'yes|sì'; }
+case "${1:-}" in
+  up)   pactl set-sink-mute $SINK 0; v=$(level); v=$(( ${v:-0} + STEP )); [ $v -gt 100 ] && v=100
+        pactl set-sink-volume $SINK "$v%" ;;
+  down) v=$(level); v=$(( ${v:-0} - STEP )); [ $v -lt 0 ] && v=0
+        pactl set-sink-volume $SINK "$v%" ;;
+  mute) pactl set-sink-mute $SINK toggle ;;
+  get)  level; exit 0 ;;
+  *) echo "usage: mangos-volume up|down|mute|get" >&2; exit 2 ;;
+esac
+v=$(level); v=${v:-0}
+if muted || [ "$v" -eq 0 ]; then icon=audio-volume-muted-symbolic; v=0
+elif [ "$v" -lt 34 ]; then icon=audio-volume-low-symbolic
+elif [ "$v" -lt 67 ]; then icon=audio-volume-medium-symbolic
+else icon=audio-volume-high-symbolic; fi
+command -v notify-send >/dev/null && notify-send -a mangos-volume -i $icon -t 1200 -h int:value:$v \
+  -h string:x-canonical-private-synchronous:volume -h string:synchronous:volume " " "$v %" 2>/dev/null
+exit 0

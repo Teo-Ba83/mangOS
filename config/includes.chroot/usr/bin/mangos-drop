@@ -1,0 +1,351 @@
+#!/usr/bin/python3
+"""Mango Drop: send and receive files with nearby phones and computers.
+
+usage: mangos-drop                 the Mango Drop window
+       mangos-drop --receive       open it on the "Receive from phone" page
+       mangos-drop --localsend     start LocalSend directly (install offer if missing)
+       mangos-drop --quickshare    start Quick Share (Packet) directly
+
+Two ways to share, in one place:
+  LocalSend   iPhone, iPad, Mac, Windows, Android, Linux (same Wi-Fi, the
+              free LocalSend app on the other device)
+  Quick Share Android phones with Quick Share built in (Packet app from
+              Flathub; needs Bluetooth and the same Wi-Fi)
+Mango Drop is not Apple's AirDrop and cannot talk to it."""
+import os, shutil, subprocess, sys, tempfile
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib, Gtk
+from mangos import tr, load_css
+
+HELPER = "/usr/lib/mangos/store-helper"
+PACKET = "io.github.nozwock.Packet"
+LOCALSEND_DOWNLOAD = "https://localsend.org/download"
+CSS = b"""
+.drop-title { font-size: 22px; font-weight: 700; }
+.drop-sub { opacity: .65; }
+.drop-card { border-radius: 12px; padding: 14px; border: 1px solid alpha(currentColor, .15);
+             background: alpha(currentColor, .03); }
+.drop-card-title { font-weight: 700; font-size: 14px; }
+.drop-small { font-size: 11px; opacity: .7; }
+.drop-note { border-radius: 8px; padding: 8px 10px; background: alpha(#FF9F0A, .14); }
+.drop-step { font-weight: 700; color: #0A84FF; }
+"""
+
+
+def localsend_exe():
+    return next((shutil.which(e) for e in ("localsend_app", "localsend") if shutil.which(e)), None)
+
+
+def packet_installed():
+    for base in ("/var/lib/flatpak/app", os.path.expanduser("~/.local/share/flatpak/app")):
+        if os.path.isdir(os.path.join(base, PACKET, "current")):
+            return True
+    return False
+
+
+def downloads_dir():
+    return GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~/Downloads")
+
+
+def start_localsend():
+    exe = localsend_exe()
+    if not exe:
+        return False
+    # Flutter app: run-gl-safe falls back to processor drawing on old graphics
+    safe = "/usr/lib/mangos/run-gl-safe"
+    subprocess.Popen([safe, exe] if os.access(safe, os.X_OK) else [exe], start_new_session=True)
+    return True
+
+
+def start_packet():
+    if not packet_installed():
+        return False
+    # GTK 4 app: cairo drawing works on every graphics chip the old Macs have
+    subprocess.Popen(["flatpak", "run", "--env=GSK_RENDERER=cairo", PACKET], start_new_session=True)
+    return True
+
+
+APPS = {
+    "localsend": {
+        "start": start_localsend, "installed": lambda: bool(localsend_exe()),
+        "helper": ["install-localsend"], "size": "≈ 30 MB",
+    },
+    "quickshare": {
+        "start": start_packet, "installed": packet_installed,
+        "helper": ["install-quickshare"], "size": "≈ 5–300 MB",
+    },
+}
+
+
+def qr_pixbuf(text, scale=5):
+    """QR code via qrencode; None when it is missing."""
+    if not shutil.which("qrencode"):
+        return None
+    with tempfile.NamedTemporaryFile(suffix=".png") as f:
+        r = subprocess.run(["qrencode", "-s", str(scale), "-m", "2", "-o", f.name, text])
+        if r.returncode:
+            return None
+        return GdkPixbuf.Pixbuf.new_from_file(f.name)
+
+
+class Installer:
+    """Runs the root helper with a progress bar inside the given box."""
+
+    def __init__(self, box, args, done):
+        self.box, self.done = box, done
+        self.lab = Gtk.Label(label=tr("Installing…", "Installazione…"), xalign=0, wrap=True)
+        self.lab.get_style_context().add_class("drop-small")
+        self.bar = Gtk.ProgressBar()
+        box.pack_start(self.bar, False, False, 0); box.pack_start(self.lab, False, False, 0)
+        self.bar.show(); self.lab.show()
+        self.last = ""
+        self.pulse = GLib.timeout_add(150, self.on_pulse)
+        self.proc = Gio.Subprocess.new(["pkexec", HELPER] + args,
+                                       Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+        self.stream = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
+        self.stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_line)
+        self.proc.wait_async(None, self.on_exit)
+
+    def on_pulse(self):
+        self.bar.pulse(); return True
+
+    def on_line(self, stream, res):
+        try:
+            line, _ = stream.read_line_finish_utf8(res)
+        except GLib.Error:
+            return
+        if line is None:
+            return
+        line = line.strip()
+        if line:
+            self.last = line
+            if line.startswith(("pmstatus:", "dlstatus:")):
+                line = line.split(":", 3)[-1]
+            self.lab.set_text(line[:90])
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.on_line)
+
+    def on_exit(self, proc, res):
+        try:
+            proc.wait_finish(res)
+        except GLib.Error:
+            pass
+        GLib.source_remove(self.pulse)
+        ok = proc.get_successful()
+        self.bar.destroy()
+        if ok:
+            self.lab.destroy()
+        else:
+            self.lab.set_text(tr("Installation failed or was cancelled.", "Installazione non riuscita o annullata.") +
+                              ("\n" + self.last if self.last else ""))
+        self.done(ok)
+
+
+class DropWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, page="main"):
+        super().__init__(application=app, title="Mango Drop")
+        self.set_icon_name("folder-publicshare")
+        self.set_default_size(560, -1)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_resizable(False)
+        hb = Gtk.HeaderBar(show_close_button=True)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        sw = Gtk.StackSwitcher(stack=self.stack)
+        hb.set_custom_title(sw)
+        self.set_titlebar(hb)
+        self.stack.add_titled(self.main_page(), "main", tr("Share", "Condividi"))
+        self.stack.add_titled(self.receive_page(), "receive", tr("Receive from phone", "Ricevi dal telefono"))
+        self.add(self.stack)
+        self.show_all()
+        self.stack.set_visible_child_name(page)
+
+    # ----- pages -----
+    def header(self, box):
+        top = Gtk.Box(spacing=12)
+        img = Gtk.Image.new_from_icon_name("folder-publicshare", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(52)
+        top.pack_start(img, False, False, 0)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        t = Gtk.Label(label="Mango Drop", xalign=0); t.get_style_context().add_class("drop-title")
+        s = Gtk.Label(label=tr("Send and receive files with nearby phones and computers.",
+                               "Invia e ricevi file con telefoni e computer vicini."), xalign=0, wrap=True)
+        s.get_style_context().add_class("drop-sub")
+        tb.pack_start(t, False, False, 0); tb.pack_start(s, False, False, 0)
+        top.pack_start(tb, True, True, 0)
+        box.pack_start(top, False, False, 0)
+
+    def main_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
+        self.header(box)
+        self.cards = {}
+        box.pack_start(self.card(
+            "localsend", "LocalSend",
+            tr("iPhone, iPad, Mac, Windows, Android and Linux", "iPhone, iPad, Mac, Windows, Android e Linux"),
+            tr("Both devices on the same Wi-Fi, with the free LocalSend app open on the other one too.",
+               "Entrambi i dispositivi sulla stessa rete Wi-Fi, con l'app gratuita LocalSend aperta anche sull'altro."),
+            "network-wireless-symbolic"), False, False, 0)
+        box.pack_start(self.card(
+            "quickshare", "Quick Share",
+            tr("Android phones (Samsung, Pixel, Xiaomi…)", "Telefoni Android (Samsung, Pixel, Xiaomi…)"),
+            tr("Uses the Quick Share already built into Android: nothing to install on the phone. Needs "
+               "Bluetooth on and the same Wi-Fi. Runs with the free Packet app.",
+               "Usa il Quick Share già presente in Android: sul telefono non serve installare nulla. Servono "
+               "Bluetooth acceso e la stessa rete Wi-Fi. Funziona con l'app gratuita Packet."),
+            "phone-symbolic"), False, False, 0)
+        row = Gtk.Box(spacing=8)
+        b = Gtk.Button(label=tr("Open received files", "Apri file ricevuti"))
+        b.set_image(Gtk.Image.new_from_icon_name("folder-download-symbolic", Gtk.IconSize.BUTTON))
+        b.set_always_show_image(True)
+        b.connect("clicked", lambda *_: subprocess.Popen(["mangos-finder", downloads_dir()]))
+        row.pack_start(b, False, False, 0)
+        r = Gtk.Button(label=tr("Receive from phone…", "Ricevi dal telefono…"))
+        r.connect("clicked", lambda *_: self.stack.set_visible_child_name("receive"))
+        row.pack_end(r, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        box.pack_start(self.note(), False, False, 0)
+        return box
+
+    def note(self):
+        n = Gtk.Label(xalign=0, wrap=True, max_width_chars=70)
+        n.set_markup(tr("<b>Not compatible with Apple AirDrop.</b> On iPhone, iPad and Mac install LocalSend "
+                        "(free on the App Store) and share with it.",
+                        "<b>Non è compatibile con AirDrop di Apple.</b> Su iPhone, iPad e Mac installa LocalSend "
+                        "(gratis su App Store) e condividi con quello."))
+        n.get_style_context().add_class("drop-note")
+        return n
+
+    def card(self, key, title, devices, text, icon):
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        frame.get_style_context().add_class("drop-card")
+        top = Gtk.Box(spacing=10)
+        img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DND); img.set_pixel_size(28)
+        top.pack_start(img, False, False, 0)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        t = Gtk.Label(label=title, xalign=0); t.get_style_context().add_class("drop-card-title")
+        d = Gtk.Label(label=devices, xalign=0, wrap=True)
+        tb.pack_start(t, False, False, 0); tb.pack_start(d, False, False, 0)
+        top.pack_start(tb, True, True, 0)
+        btn = Gtk.Button(valign=Gtk.Align.CENTER)
+        btn.connect("clicked", self.on_card_button, key)
+        top.pack_end(btn, False, False, 0)
+        frame.pack_start(top, False, False, 0)
+        x = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=70)
+        x.get_style_context().add_class("drop-small")
+        frame.pack_start(x, False, False, 0)
+        self.cards[key] = (btn, frame)
+        self.refresh(key)
+        return frame
+
+    def refresh(self, key):
+        btn, _ = self.cards[key]
+        app = APPS[key]
+        ctx = btn.get_style_context()
+        if app["installed"]():
+            btn.set_label(tr("Open", "Apri")); ctx.add_class("suggested-action")
+            btn.set_tooltip_text(None)
+        else:
+            btn.set_label(tr("Install", "Installa")); ctx.remove_class("suggested-action")
+            btn.set_tooltip_text(tr(f"Download it ({app['size']}, needs internet and the administrator password)",
+                                    f"Scaricala ({app['size']}, servono internet e la password di amministratore)"))
+        btn.set_sensitive(True)
+
+    def on_card_button(self, btn, key):
+        app = APPS[key]
+        if app["installed"]():
+            app["start"]()
+            return
+        btn.set_sensitive(False)
+        _, frame = self.cards[key]
+
+        def done(ok):
+            self.refresh(key)
+            if ok:
+                app["start"]()
+        Installer(frame, app["helper"], done)
+
+    def receive_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
+        t = Gtk.Label(label=tr("Receive from your phone", "Ricevi dal telefono"), xalign=0)
+        t.get_style_context().add_class("drop-title")
+        box.pack_start(t, False, False, 0)
+        row = Gtk.Box(spacing=18)
+        steps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for i, s in enumerate((
+                tr("Scan the code with the phone's camera and install LocalSend (free, App Store or Google Play).",
+                   "Inquadra il codice con la fotocamera del telefono e installa LocalSend (gratis, App Store o Google Play)."),
+                tr("Connect the phone to the same Wi-Fi as this Mac.",
+                   "Collega il telefono alla stessa rete Wi-Fi di questo Mac."),
+                tr("Press “Start receiving” here: LocalSend opens on the Mac.",
+                   "Premi «Inizia a ricevere» qui: LocalSend si apre sul Mac."),
+                tr("On the phone open LocalSend, tap Send, choose the photos or files and pick this Mac "
+                   "(the name LocalSend shows on the Mac, under Receive).",
+                   "Sul telefono apri LocalSend, tocca Invia, scegli foto o file e seleziona questo Mac "
+                   "(il nome che LocalSend mostra sul Mac, in Ricevi)."),
+                tr("The files arrive in Downloads.", "I file arrivano nella cartella Download.")), 1):
+            r = Gtk.Box(spacing=8)
+            n = Gtk.Label(label=f"{i}"); n.get_style_context().add_class("drop-step")
+            n.set_valign(Gtk.Align.START)
+            l = Gtk.Label(label=s, xalign=0, wrap=True, max_width_chars=40)
+            r.pack_start(n, False, False, 0); r.pack_start(l, True, True, 0)
+            steps.pack_start(r, False, False, 0)
+        row.pack_start(steps, True, True, 0)
+        qbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.START)
+        pb = qr_pixbuf(LOCALSEND_DOWNLOAD)
+        qbox.pack_start(Gtk.Image.new_from_pixbuf(pb) if pb else
+                        Gtk.Image.new_from_icon_name("phone", Gtk.IconSize.DIALOG), False, False, 0)
+        c = Gtk.Label(label="localsend.org"); c.get_style_context().add_class("drop-small")
+        qbox.pack_start(c, False, False, 0)
+        row.pack_start(qbox, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        a = Gtk.Label(xalign=0, wrap=True, max_width_chars=70)
+        a.set_markup(tr("<b>Android with Quick Share:</b> nothing to install on the phone. Open Quick Share on "
+                        "the Mac (Share page), then on the phone tap Share › Quick Share and pick this Mac.",
+                        "<b>Android con Quick Share:</b> sul telefono non serve installare nulla. Apri Quick Share "
+                        "sul Mac (pagina Condividi), poi sul telefono tocca Condividi › Quick Share e scegli questo Mac."))
+        a.get_style_context().add_class("drop-small")
+        box.pack_start(a, False, False, 0)
+        bb = Gtk.Box(spacing=8)
+        go = Gtk.Button(label=tr("Start receiving", "Inizia a ricevere"))
+        go.get_style_context().add_class("suggested-action")
+        go.connect("clicked", lambda *_: self.on_card_button(self.cards["localsend"][0], "localsend")
+                   if not localsend_exe() else start_localsend())
+        bb.pack_end(go, False, False, 0)
+        back = Gtk.Button(label=tr("Back", "Indietro"))
+        back.connect("clicked", lambda *_: self.stack.set_visible_child_name("main"))
+        bb.pack_start(back, False, False, 0)
+        box.pack_start(bb, False, False, 0)
+        box.pack_start(self.note(), False, False, 0)
+        return box
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.mangos.Drop", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        page = "receive" if "--receive" in args else "main"
+        for flag, key in (("--localsend", "localsend"), ("--quickshare", "quickshare")):
+            if flag in args and APPS[key]["start"]():
+                return 0
+            if flag in args:
+                page = "main"
+        if self.win is None:
+            load_css()
+            p = Gtk.CssProvider(); p.load_from_data(CSS)
+            from gi.repository import Gdk
+            Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p,
+                                                     Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            self.win = DropWindow(self, page)
+        else:
+            self.win.stack.set_visible_child_name(page)
+        self.win.present()
+        return 0
+
+
+if __name__ == "__main__":
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__); sys.exit(0)
+    sys.exit(App().run(sys.argv))

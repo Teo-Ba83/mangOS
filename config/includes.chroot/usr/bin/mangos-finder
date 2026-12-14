@@ -8,7 +8,7 @@ usage: mangos-finder [FOLDER or URI]     open a window
        mangos-finder --select FILE       open its folder with it selected
        mangos-finder --info FILE         Get Info
 
-  - sidebar: Favourites (Recents, Desktop, Documents, Downloads, Pictures,
+  - sidebar: Favourites (Mango Drop, Recents, Desktop, Documents, Downloads, Pictures,
     Music, Videos, Home), Locations (drives, USB sticks, phones, cameras,
     with an Eject button; Computer, Trash), Network (Network browsing,
     connected servers, Connect to Server)
@@ -44,7 +44,7 @@ usage: mangos-finder [FOLDER or URI]     open a window
     Trash / rename go through it
 Files go through GIO/GVFS, so drives, the Trash and network places behave
 the same everywhere."""
-import functools, json, os, subprocess, sys, threading, time, urllib.parse
+import functools, json, os, shutil, subprocess, sys, threading, time, urllib.parse
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
@@ -568,6 +568,8 @@ class Finder(Jobs, Gtk.ApplicationWindow):
         for c in self.side.get_children():
             c.destroy()
         fav = [(tr("Recents", "Recenti"), "recent:///", "document-open-recent-symbolic")]
+        if shutil.which("mangos-drop"):              # like AirDrop at the top of the Mac's sidebar
+            fav.insert(0, ("Mango Drop", ("drop",), "folder-publicshare-symbolic"))
         for d, icon in ((GLib.UserDirectory.DIRECTORY_DESKTOP, "user-desktop-symbolic"),
                         (GLib.UserDirectory.DIRECTORY_DOCUMENTS, "folder-documents-symbolic"),
                         (GLib.UserDirectory.DIRECTORY_DOWNLOAD, "folder-download-symbolic"),
@@ -641,6 +643,8 @@ class Finder(Jobs, Gtk.ApplicationWindow):
         t = row.target
         if t == ("connect",):
             self.connect_dialog(); return
+        if t == ("drop",):
+            subprocess.Popen(["mangos-drop"], start_new_session=True); return
         if isinstance(t, tuple):                     # an unmounted volume: mount it, then open it
             def mounted(v, res):
                 try:

@@ -8,9 +8,14 @@
     <property name="LaunchGNOME" type="bool" value="false"/>
   </property>
   <!-- Mango Finder runs in the background instead of Thunar's daemon: it opens
-       USB sticks when connected and does the desktop's file operations. -->
+       USB sticks when connected and does the desktop's file operations.
+       The MangOS menu bar replaces the Xfce panel (0.5); its starter brings
+       the Xfce panel back if the bar keeps crashing. -->
   <property name="sessions" type="empty">
     <property name="Failsafe" type="empty">
+      <property name="Client2_Command" type="array">
+        <value type="string" value="mangos-menubar-session"/>
+      </property>
       <property name="Client3_Command" type="array">
         <value type="string" value="mangos-finder"/>
         <value type="string" value="--daemon"/>

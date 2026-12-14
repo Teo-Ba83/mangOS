@@ -3,8 +3,9 @@
 
 usage: mangos-control-center          show the panel (again: hide it)
        mangos-control-center --tray   icon in the top bar (started at login)
+       mangos-control-center --at X   open it centred under X (the MangOS menu bar's button)
 
-Wi-Fi, Bluetooth, AirDrop (LocalSend), Do Not Disturb, Dark Mode,
+Wi-Fi, Bluetooth, Mango Drop (LocalSend + Quick Share), Do Not Disturb, Dark Mode,
 Night Shift, display brightness and sound volume, plus shortcuts to
 Screenshot, Mission Control and System Settings."""
 import os, re, shutil, subprocess, sys, threading, warnings
@@ -192,8 +193,8 @@ class Panel(Gtk.Window):
                                     lambda *_: self.launch(["mangos-settings", "network"]))
         self.bt = self.toggle_row(conn, "bluetooth-symbolic", "Bluetooth", self.on_bt,
                                   lambda *_: self.launch(["blueman-manager"]))
-        self.airdrop = self.toggle_row(conn, "folder-publicshare-symbolic", "AirDrop", self.on_airdrop, None,
-                                       sub=tr("LocalSend", "LocalSend"))
+        self.airdrop = self.toggle_row(conn, "folder-publicshare-symbolic", "Mango Drop", self.on_airdrop, None,
+                                       sub=tr("LocalSend, Quick Share", "LocalSend, Quick Share"))
         grid.attach(conn, 0, 0, 1, 3)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -340,7 +341,9 @@ class Panel(Gtk.Window):
         def work():
             st = {"wifi": wifi_state(), "bt": bt_state(), "dnd": dnd_state(), "dark": dark_state(),
                   "night": night_state(), "bright": brightness(), "vol": volume(),
-                  "airdrop": bool(shutil.which("localsend_app") or shutil.which("localsend"))}
+                  "airdrop": [n for n, ok in (("LocalSend", shutil.which("localsend_app") or shutil.which("localsend")),
+                                              ("Quick Share", os.path.isdir("/var/lib/flatpak/app/io.github.nozwock.Packet")))
+                              if ok]}
             GLib.idle_add(self.show_state, st)
         bg(work)
 
@@ -351,8 +354,8 @@ class Panel(Gtk.Window):
         bt = st["bt"]
         self.set_toggle(self.bt, bool(bt), tr("Not available", "Non disponibile") if bt is None else
                         (tr("On", "Attivo") if bt else tr("Off", "Spento")), sensitive=bt is not None)
-        self.set_toggle(self.airdrop, False, "LocalSend" if st["airdrop"] else
-                        tr("Not installed", "Non installato"), sensitive=True)
+        self.set_toggle(self.airdrop, False, ", ".join(st["airdrop"]) if st["airdrop"] else
+                        tr("Send and receive", "Invia e ricevi"), sensitive=True)
         self.set_toggle(self.dnd, st["dnd"], tr("On", "Attivo") if st["dnd"] else "")
         self.set_toggle(self.dark, st["dark"], "")
         self.set_toggle(self.night, st["night"], tr("Until sunrise", "Fino all'alba") if st["night"] else
@@ -400,7 +403,7 @@ class Panel(Gtk.Window):
             self.after(["bluetoothctl", "power", "off" if st else "on"])
 
     def on_airdrop(self):
-        self.launch(["mangos-continuity", "airdrop"])     # starts LocalSend safely on old graphics
+        self.launch(["mangos-drop"])
 
     def on_dnd(self):
         self.after(["xfconf-query", "-c", "xfce4-notifyd", "-p", "/do-not-disturb", "-n", "-t", "bool",
@@ -540,6 +543,15 @@ class App(Gtk.Application):
                 tray.connect("activate", clicked)
                 tray.connect("popup-menu", lambda icon, *_: clicked(icon))
                 GLib.timeout_add_seconds(5, lambda: (update_tray_icon(), True)[1])
+        elif "--at" in args:            # from the MangOS menu bar: centred under its button
+            try:
+                x = int(args[args.index("--at") + 1])
+            except (IndexError, ValueError):
+                x = None
+            area = None
+            if x is not None:
+                area = Gdk.Rectangle(); area.x, area.y, area.width, area.height = x, 0, 1, 1
+            self.toggle(area)
         else:
             self.toggle()
         return 0
