@@ -16,8 +16,8 @@ configuration {
 }
 window {
   fullscreen: true;
-  transparency: "real";
-  background-color: rgba(246,240,232,0.92);
+  transparency: "screenshot";   /* "real" stays opaque under xfwm4: rofi's ARGB window is not blended */
+  background-color: rgba(246,240,232,0.80);
   padding: 6% 12% 4% 12%;
 }
 mainbox { children: [ inputbar, listview ]; spacing: 4%; }

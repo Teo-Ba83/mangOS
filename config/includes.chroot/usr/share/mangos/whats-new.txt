@@ -6,6 +6,10 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-14 22:50
+en: Launchpad is now see-through: you can glimpse the desktop and your windows behind the apps.
+it: Il Launchpad ora è trasparente: dietro le app si intravedono la scrivania e le finestre aperte.
+
 ## 2026-12-14 22:38
 en: The top bar is see-through again even when it starts before the visual effects, and in Top Bar settings you can choose how transparent it is.
 it: La barra in alto ora è trasparente anche quando parte prima degli effetti grafici, e nelle impostazioni della Barra in alto puoi scegliere quanto deve essere trasparente.

@@ -127,6 +127,10 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   Cmd+Shift+C there.
 - **Launchpad** is a full-screen rofi grid: it pages with Page Up/Down or the
   scroll wheel, but has no folders or drag-and-drop arranging.
+- Launchpad is **20% see-through**: it takes a picture of the screen when it
+  opens and draws over it (rofi's "real" transparency stayed opaque under the
+  Xfce window manager, up to build 69). Light cost, works without a
+  compositor too; what is behind does not move while it is open. No blur.
 - The San Francisco font is not redistributable; MangOS uses **Inter**.
 
 ## ArtCraft (alpha software)
