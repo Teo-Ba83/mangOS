@@ -30,6 +30,7 @@ lb config noauto \
   --linux-flavours amd64 \
   --memtest none \
   --chroot-squashfs-compression-type zstd \
+  --chroot-squashfs-compression-level 22 \
   --iso-application "MangOS" \
   --iso-publisher "MangOS project" \
   --iso-volume "MangOS ${MANGOS_VERSION}" \
