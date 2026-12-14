@@ -1,0 +1,46 @@
+/* ---- MangOS: menus like macOS 26 (dark) ----------------------------------
+   Appended to the WhiteSur theme by scripts/fetch-themes.sh, so every GTK 3
+   menu looks the same: the top bar, right-click menus on the desktop and in
+   the Finder, and apps' menus. Source: /usr/share/mangos/gtk/menus-dark.css
+   (no background blur: the window manager has none, and old Mac graphics
+   could not afford it; a slightly see-through colour instead). */
+.background.csd > menu, .background.popup > menu,
+menu {
+  padding: 5px;
+  border-radius: 12px;
+  background-color: rgba(40, 40, 42, 0.90);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 13px;
+}
+.csd.popup decoration {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+menu > menuitem, .background.csd > menu > menuitem {
+  min-height: 16px;
+  padding: 3px 10px 3px 10px;
+  margin: 0;
+  border-radius: 7px;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 13px;
+}
+menu > menuitem label, menu > menuitem image { color: inherit; }
+menu > menuitem:hover {
+  background-color: #0A82FF;
+  color: #ffffff;
+}
+menu > menuitem:hover label, menu > menuitem:hover image,
+menu > menuitem:hover accelerator, menu > menuitem:hover .mangos-accel { color: #ffffff; }
+menu > menuitem:disabled, menu > menuitem:disabled label { color: rgba(255, 255, 255, 0.28); }
+menu > menuitem accelerator, menu > menuitem .mangos-accel {
+  color: rgba(255, 255, 255, 0.45);
+  margin-left: 28px;
+}
+menu > menuitem arrow { color: rgba(255, 255, 255, 0.45); min-width: 12px; min-height: 12px; }
+menu > menuitem:hover > arrow { color: #ffffff; }
+menu > separator {
+  margin: 5px 10px;
+  min-height: 1px;
+  background-color: rgba(255, 255, 255, 0.12);
+}
+menuitem check, menuitem radio { min-width: 14px; min-height: 14px; }

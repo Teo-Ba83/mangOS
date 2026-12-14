@@ -6,6 +6,10 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-14 22:10
+en: Menus now look like macOS: rounded, with a soft shadow and a blue highlight, in the top bar, on the desktop, in Mango Finder and in the apps. The Mango menu has icons, and shortcuts are written the Mac way (⌘C, ⇧⌘N).
+it: I menu ora sono come su macOS: arrotondati, con un'ombra morbida e l'evidenziazione blu, nella barra in alto, sulla scrivania, in Mango Finder e nelle app. Il menu Mango ha le icone e le scorciatoie sono scritte come sul Mac (⌘C, ⇧⌘N).
+
 ## 2026-12-14 18:38
 en: MangOS 0.5: a new top bar made for MangOS. The Mango menu, the name of the app in front and its menus (File, Edit…), status icons, Wi-Fi with the nearby networks, sound with outputs, battery, Control Center, Spotlight and the clock.
 it: MangOS 0.5: una nuova barra in alto fatta per MangOS. Il menu Mango, il nome dell'app in primo piano e i suoi menu (File, Modifica…), le icone di stato, il Wi-Fi con le reti vicine, il suono con le uscite, la batteria, il Centro di controllo, Spotlight e l'orologio.

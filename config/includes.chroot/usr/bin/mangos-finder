@@ -49,7 +49,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
-from mangos import tr, load_css
+from mangos import tr, load_css, mac_keys
 from mangos import fileops
 
 CFG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mangos", "finder.json")
@@ -1113,14 +1113,21 @@ class Finder(Jobs, Gtk.ApplicationWindow):
         m = Gtk.Menu()
 
         def item(label, cb, sensitive=True, accel=None, submenu=None):
-            it = Gtk.MenuItem(label=label); it.set_sensitive(sensitive)
+            if accel:            # the shortcut on the right in Mac symbols, like macOS (⌘V, ⇧⌘N)
+                it = Gtk.MenuItem()
+                bx = Gtk.Box(spacing=8)
+                bx.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+                k = Gtk.Label(label=mac_keys(accel), xalign=1)
+                k.get_style_context().add_class("mangos-accel")
+                bx.pack_end(k, False, False, 0)
+                it.add(bx)
+            else:
+                it = Gtk.MenuItem(label=label)
+            it.set_sensitive(sensitive)
             if submenu is not None:
                 it.set_submenu(submenu)
             else:
                 it.connect("activate", lambda *_: cb())
-            if accel:
-                key, mods = Gtk.accelerator_parse(accel)
-                it.get_child().set_accel(key, mods)
             m.append(it)
 
         def sep():

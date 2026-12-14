@@ -96,6 +96,12 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   without a menu bar get the app menu only (Hide, Hide Others, Quit). The
   bar is the menu registrar itself: if it is not running, apps show their
   menus inside their windows again.
+- **Menus** look like macOS 26 in every GTK 3 app, but without the
+  blurred background (the window manager cannot blur, and the old Macs'
+  graphics could not afford it): a slightly see-through colour instead.
+  Firefox, VLC, LibreOffice and the ArtCraft apps draw their own menus.
+  Shortcuts appear in Mac symbols (⌘V) in MangOS's own menus; other GTK apps
+  still write them as "Ctrl+V".
 - **Status icons** in the top bar: apps that use StatusNotifierItem
   (LocalSend, KDE Connect, Discord, Nextcloud…) appear there. Old-style tray
   icons (XEmbed: nm-applet, print queue) are not shown; Wi-Fi, sound and

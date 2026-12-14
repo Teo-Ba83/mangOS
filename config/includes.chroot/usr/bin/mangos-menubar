@@ -53,6 +53,22 @@ LOGO_MENU = "/etc/xdg/menus/mangos-logo.menu"
 LOGO_DIR = "/usr/share/mangos/logo-menu"
 LOGO_ICON = {False: "/usr/share/mangos/logo/mangos-logo-mono-dark.svg",
              True: "/usr/share/mangos/logo/mangos-logo-mono-light.svg"}
+# Mango menu: icon and shortcut of each entry, as in the macOS 26 Apple menu.
+# Shortcuts are the ones MangOS really has (keyd: Cmd = Ctrl, Option = Alt).
+LOGO_ITEMS = {
+    "mangos-about": ("help-about-symbolic", None),
+    "mangos-settings": ("emblem-system-symbolic", None),
+    "mangos-appearance": ("applications-graphics-symbolic", None),
+    "mangos-network": ("network-wireless-symbolic", None),
+    "mangos-store": ("system-software-install-symbolic", None),
+    "mangos-appstore": ("view-app-grid-symbolic", None),
+    "mangos-forcequit": ("process-stop-symbolic", "⌥⌘⎋"),
+    "mangos-sleep": ("weather-clear-night-symbolic", None),
+    "mangos-restart": ("view-refresh-symbolic", None),
+    "mangos-shutdown": ("system-shutdown-symbolic", None),
+    "mangos-lock": ("system-lock-screen-symbolic", "⌥⌘L"),
+    "mangos-logout": ("system-log-out-symbolic", None),
+}
 CSS = b"""
 .mb-bar { background: alpha(@theme_bg_color, .86); color: @theme_fg_color;
           border-bottom: 1px solid alpha(currentColor, .10); font-family: Inter; font-size: 13px; }
@@ -70,12 +86,13 @@ CSS = b"""
 .mb-dd { background: transparent; }
 .mb-dd.mb-solid { background: @theme_bg_color; }
 .mb-dd.mb-solid .mb-dd-box { margin: 0; border-radius: 0; box-shadow: none; background: @theme_bg_color; }
-.mb-dd-box { border-radius: 12px; background: alpha(@theme_bg_color, .97); border: 1px solid alpha(currentColor, .14);
-             padding: 10px 12px; margin: 0 10px 12px 10px; box-shadow: 0 6px 20px alpha(black, .30); }
+.mb-dd-box { border-radius: 12px; background: alpha(@theme_bg_color, .93); border: 1px solid alpha(currentColor, .14);
+             padding: 8px 10px; margin: 0 10px 14px 10px; box-shadow: 0 10px 28px alpha(black, .22), 0 2px 6px alpha(black, .18); }
 .mb-dd-title { font-weight: 700; }
 .mb-dd-dim { opacity: .6; font-size: 12px; }
-.mb-dd button.mb-row { padding: 4px 6px; border-radius: 6px; background: none; border: none; box-shadow: none; }
-.mb-dd button.mb-row:hover { background: alpha(#0A84FF, .85); color: white; }
+.mb-dd button.mb-row { padding: 3px 8px; border-radius: 7px; background: none; border: none; box-shadow: none; }
+.mb-dd button.mb-row:hover { background: #0A82FF; color: white; }
+.mb-dd button.mb-row:hover image, .mb-dd button.mb-row:hover label { color: white; }
 """
 
 
@@ -333,12 +350,21 @@ def menu_at(menu, button):
     menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, Gtk.get_current_event())
 
 
-def mitem(label, cb=None, sensitive=True, icon=None):
-    if icon:
+def mitem(label, cb=None, sensitive=True, icon=None, keys=None):
+    """A menu item like macOS 26: optional small icon on the left, the
+    keyboard shortcut in Mac symbols on the right (⌘ is the Cmd key)."""
+    if icon or keys:
         it = Gtk.MenuItem()
         bx = Gtk.Box(spacing=8)
-        bx.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+        if icon:
+            img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)
+            img.set_pixel_size(16)
+            bx.pack_start(img, False, False, 0)
         bx.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+        if keys:
+            k = Gtk.Label(label=keys, xalign=1)
+            k.get_style_context().add_class("mangos-accel")
+            bx.pack_end(k, False, False, 0)
         it.add(bx)
     else:
         it = Gtk.MenuItem(label=label)
@@ -509,7 +535,8 @@ class GlobalMenu:
                 a = None
             if a is None:
                 continue
-            m.append(mitem(a.get_name(), lambda a=a: a.launch([], None)))
+            icon, keys = LOGO_ITEMS.get(name[:-8], (None, None))
+            m.append(mitem(a.get_name(), lambda a=a: a.launch([], None), icon=icon, keys=keys))
         m.show_all()
         return m
 
@@ -553,20 +580,26 @@ class GlobalMenu:
         m = Gtk.Menu()
         a = self.names.find(w)
         if w is None or is_desktop(w):
-            m.append(mitem(tr("About MangOS", "Informazioni su MangOS"), lambda: run(["mangos-about"])))
+            m.append(mitem(tr("About MangOS", "Informazioni su MangOS"), lambda: run(["mangos-about"]),
+                           icon="help-about-symbolic"))
             m.append(Gtk.SeparatorMenuItem())
-            m.append(mitem(tr("Settings…", "Impostazioni…"), lambda: run(["mangos-finder", "--preferences"])))
+            m.append(mitem(tr("Settings…", "Impostazioni…"), lambda: run(["mangos-finder", "--preferences"]),
+                           icon="emblem-system-symbolic", keys="⌘,"))
             m.append(Gtk.SeparatorMenuItem())
-            m.append(mitem(tr("Empty Trash…", "Svuota il Cestino…"), lambda: run(["mangos-finder", "trash:///"])))
+            m.append(mitem(tr("Empty Trash…", "Svuota il Cestino…"), lambda: run(["mangos-finder", "trash:///"]),
+                           icon="user-trash-symbolic"))
             return m
         if a is not None:
             m.append(mitem(tr(f"New {name} Window", f"Nuova finestra di {name}"),
-                           lambda: a.launch([], Gdk.Display.get_default().get_app_launch_context())))
+                           lambda: a.launch([], Gdk.Display.get_default().get_app_launch_context()),
+                           icon="window-new-symbolic"))
             m.append(Gtk.SeparatorMenuItem())
-        m.append(mitem(tr(f"Hide {name}", f"Nascondi {name}"), lambda: self.hide_app(w)))
-        m.append(mitem(tr("Hide Others", "Nascondi altre"), lambda: self.hide_others(w)))
+        m.append(mitem(tr(f"Hide {name}", f"Nascondi {name}"), lambda: self.hide_app(w), icon="view-conceal-symbolic"))
+        m.append(mitem(tr("Hide Others", "Nascondi altre"), lambda: self.hide_others(w),
+                       icon="view-restore-symbolic"))
         m.append(Gtk.SeparatorMenuItem())
-        m.append(mitem(tr(f"Quit {name}", f"Esci da {name}"), lambda: self.quit_app(w)))
+        m.append(mitem(tr(f"Quit {name}", f"Esci da {name}"), lambda: self.quit_app(w),
+                       icon="window-close-symbolic", keys="⌘Q"))
         return m
 
     def app_windows(self, w):
@@ -592,23 +625,29 @@ class GlobalMenu:
     def static_menus(self):
         """The desktop is Mango Finder's, like on the Mac."""
         go = Gtk.Menu()
-        for label, uri in ((tr("Recents", "Recenti"), "recent:///"),
-                           (tr("Documents", "Documenti"), GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS)),
-                           (tr("Desktop", "Scrivania"), GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)),
-                           (tr("Downloads", "Download"), GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)),
-                           (tr("Home", "Inizio"), GLib.get_home_dir()),
-                           (tr("Computer", "Computer"), "file:///"),
-                           (tr("Network", "Rete"), "network:///"),
-                           ("Mango Drop", None),
-                           (tr("Trash", "Cestino"), "trash:///")):
+        D = GLib.UserDirectory
+        for label, uri, icon in ((tr("Recents", "Recenti"), "recent:///", "document-open-recent-symbolic"),
+                                 (tr("Documents", "Documenti"), GLib.get_user_special_dir(D.DIRECTORY_DOCUMENTS),
+                                  "folder-documents-symbolic"),
+                                 (tr("Desktop", "Scrivania"), GLib.get_user_special_dir(D.DIRECTORY_DESKTOP),
+                                  "user-desktop-symbolic"),
+                                 (tr("Downloads", "Download"), GLib.get_user_special_dir(D.DIRECTORY_DOWNLOAD),
+                                  "folder-download-symbolic"),
+                                 (tr("Home", "Inizio"), GLib.get_home_dir(), "user-home-symbolic"),
+                                 (tr("Computer", "Computer"), "file:///", "computer-symbolic"),
+                                 ("Mango Drop", None, "folder-publicshare-symbolic"),
+                                 (tr("Network", "Rete"), "network:///", "network-workgroup-symbolic"),
+                                 (tr("Trash", "Cestino"), "trash:///", "user-trash-symbolic")):
             if label == "Mango Drop":
-                go.append(mitem(label, lambda: run(["mangos-drop"])))
+                go.append(mitem(label, lambda: run(["mangos-drop"]), icon=icon))
             elif uri:
-                go.append(mitem(label, lambda u=uri: run(["mangos-finder", u])))
+                go.append(mitem(label, lambda u=uri: run(["mangos-finder", u]), icon=icon))
         go.append(Gtk.SeparatorMenuItem())
-        go.append(mitem(tr("Connect to Server…", "Connetti al server…"), lambda: run(["mangos-finder", "--connect"])))
+        go.append(mitem(tr("Connect to Server…", "Connetti al server…"), lambda: run(["mangos-finder", "--connect"]),
+                        keys="⌘K"))
         fm = Gtk.Menu()
-        fm.append(mitem(tr("New Finder Window", "Nuova finestra di Finder"), lambda: run(["mangos-finder"])))
+        fm.append(mitem(tr("New Finder Window", "Nuova finestra di Finder"), lambda: run(["mangos-finder"]),
+                        icon="window-new-symbolic", keys="⌘N"))
         hm = Gtk.Menu()
         hm.append(mitem(tr("MangOS Help", "Aiuto di MangOS"), lambda: run(["mangos-welcome"])))
         self.add_dynamic([(tr("File", "Archivio"), fm), (tr("Go", "Vai"), go), (tr("Help", "Aiuto"), hm)])

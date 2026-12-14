@@ -41,6 +41,14 @@ for t in WhiteSur-Light WhiteSur-Dark; do
   fi
 done
 
+# MangOS menus like macOS 26, in every GTK 3 app (light / dark variants).
+MENUS="$HERE/../config/includes.chroot/usr/share/mangos/gtk"
+for f in WhiteSur-Light/gtk-3.0/gtk.css:light WhiteSur-Light/gtk-3.0/gtk-dark.css:dark \
+         WhiteSur-Dark/gtk-3.0/gtk.css:dark WhiteSur-Dark/gtk-3.0/gtk-dark.css:dark; do
+  css=$DEST/usr/share/themes/${f%%:*}
+  [ -f "$css" ] && cat "$MENUS/menus-${f##*:}.css" >> "$css"
+done
+
 ( cd "$CACHE/WhiteSur-icon-theme" && ./install.sh -d "$TMP/icons" -t default >"$TMP/icons.log" 2>&1 ) \
   || { echo "WhiteSur icon theme failed:" >&2; tail -30 "$TMP/icons.log" >&2; exit 1; }
 for t in WhiteSur WhiteSur-light WhiteSur-dark; do
