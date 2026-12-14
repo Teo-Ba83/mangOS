@@ -146,6 +146,13 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   which works but is slow on a Core 2 Duo. **Untested on hardware.**
 - The launcher installs further Craft apps with `apt` and asks for your
   password.
+- **Window buttons.** PdfCraft and PhotoCraft draw their own title bar with
+  Windows-style buttons by default; MangOS sets `CRAFT_TITLEBAR=system`
+  (and `PDFCRAFT_`/`PHOTOCRAFT_`/`WORDCRAFT_TITLEBAR`) in the X session, so they
+  get the window manager's title bar with the traffic lights, like WordCraft.
+  `PHOTOCRAFT_TITLEBAR=app` (etc.) brings their own bar back. The **ArtCraft
+  Launcher** (0.20.9) has no such switch: it always draws its own bar and
+  buttons. Takes effect at the next login after the update.
 
 ## Updates
 

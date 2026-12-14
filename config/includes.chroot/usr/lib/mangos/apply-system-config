@@ -62,6 +62,14 @@ fi
 export GTK_MODULES UBUNTU_MENUPROXY=1
 XS
 
+# ArtCraft apps: use the window manager's title bar (MangOS traffic lights, like WordCraft)
+# instead of their own Windows-style one. <APP>_TITLEBAR, falling back to CRAFT_TITLEBAR, is
+# read by PdfCraft and PhotoCraft; "app" in the user's environment still wins.
+cat > /etc/X11/Xsession.d/85mangos-craft-titlebar <<'XS'
+: "${CRAFT_TITLEBAR:=system}" "${PDFCRAFT_TITLEBAR:=$CRAFT_TITLEBAR}" "${PHOTOCRAFT_TITLEBAR:=$CRAFT_TITLEBAR}" "${WORDCRAFT_TITLEBAR:=$CRAFT_TITLEBAR}"
+export CRAFT_TITLEBAR PDFCRAFT_TITLEBAR PHOTOCRAFT_TITLEBAR WORDCRAFT_TITLEBAR
+XS
+
 # Services: Mac keyboard, MacBook fans, MangOS updates; no slow boot waits.
 systemctl enable keyd.service mbpfan.service mangos-updater.timer mangos-backup.timer mangos-flathub.timer >/dev/null 2>&1 || true
 systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true

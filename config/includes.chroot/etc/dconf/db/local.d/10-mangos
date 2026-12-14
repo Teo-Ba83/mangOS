@@ -13,6 +13,10 @@ pressure-reveal=false
 current-workspace-only=false
 dock-items=['mangos-launchpad.dockitem', 'mangos-finder.dockitem', 'firefox-esr.dockitem', 'artcraft-launcher.dockitem', 'wordcraft.dockitem', 'pdfcraft.dockitem', 'photocraft.dockitem', 'vlc.dockitem', 'mangos-store.dockitem', 'xfce4-terminal.dockitem', 'xfce-settings-manager.dockitem']
 
+[org/gnome/desktop/wm/preferences]
+# window buttons on the left, Mac order (libadwaita, Flatpak apps, PdfCraft)
+button-layout='close,minimize,maximize:'
+
 [org/gnome/desktop/interface]
 color-scheme='prefer-light'
 gtk-theme='WhiteSur-Light'
