@@ -54,10 +54,33 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q debootstrap debian-archive-keyring
 
+      # The LocalSend .deb is checked against the SHA-256 digest GitHub publishes for it. Anonymous
+      # API calls share an hourly limit with every job on the runner's address (build 72 lost
+      # LocalSend to it), so read it here with this job's token and give the build only the result.
+      - name: Read the LocalSend release digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/versions.env
+          ver=${LOCALSEND_VERSION:-latest}
+          if [ "$ver" = latest ]; then
+            ver=$(gh api repos/localsend/localsend/releases/latest --jq .tag_name) && ver=${ver#v} || ver=""
+          fi
+          sha=""
+          [ -n "$ver" ] && sha=$(gh api "repos/localsend/localsend/releases/tags/v$ver" \
+            --jq ".assets[] | select(.name == \"LocalSend-$ver-linux-x86-64.deb\") | .digest" | sed 's/^sha256://') || sha=""
+          if [ -n "$ver" ] && [ "${#sha}" = 64 ]; then
+            echo "LocalSend $ver digest $sha"
+            { echo "MANGOS_LOCALSEND_VERSION=$ver"; echo "MANGOS_LOCALSEND_SHA256=$sha"; } >> "$GITHUB_ENV"
+          else
+            echo "::warning::LocalSend digest not read here; the build asks the API itself"
+          fi
+
       - name: Build the ISO and the update package
         run: |
           set -o pipefail
           sudo env MANGOS_BUILDENV=/srv/mangos-buildenv \
+            MANGOS_LOCALSEND_VERSION="${MANGOS_LOCALSEND_VERSION:-}" MANGOS_LOCALSEND_SHA256="${MANGOS_LOCALSEND_SHA256:-}" \
             MANGOS_BUILD_ID=build.${{ github.run_number }} \
             MANGOS_REQUIRE_ARTCRAFT=${{ inputs.require_artcraft && '1' || '0' }} \
             scripts/buildenv.sh build --clean 2>&1 | tee build.log | grep --line-buffered -E '==>|^E: |^W: .*[Ll]ocal packages|ERROR|WARNING|ArtCraft|MangOS system|mangos-system|sha256|b43 firmware|wl for|craft'
