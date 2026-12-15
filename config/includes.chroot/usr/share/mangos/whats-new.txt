@@ -6,6 +6,10 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-15 22:17
+en: Click the app's name in the top bar for its menu, like on a Mac: About, Settings (where available), Hide, Hide Others, Show All and Quit. Firefox now has the traffic-light window buttons too.
+it: Clicca sul nome dell'app nella barra in alto per il suo menu, come su Mac: Informazioni, Impostazioni (dove disponibili), Nascondi, Nascondi altre, Mostra tutte ed Esci. Anche Firefox ora ha i pulsanti a semaforo.
+
 ## 2026-12-14 22:57
 en: PdfCraft and PhotoCraft now have the Mac-style window buttons (red, yellow, green on the left), like WordCraft.
 it: PdfCraft e PhotoCraft ora hanno i pulsanti della finestra stile Mac (rosso, giallo, verde a sinistra), come WordCraft.

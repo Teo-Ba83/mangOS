@@ -388,6 +388,67 @@ def is_desktop(w):
                               (w.get_class_group_name() or "").lower() == "xfdesktop")
 
 
+# "Settings…" in the app menu: only for apps that can be opened on their settings directly.
+APP_SETTINGS = {
+    "firefox-esr": ["firefox-esr", "about:preferences"],
+    "firefox": ["firefox", "about:preferences"],
+    "xfce4-terminal": ["xfce4-terminal", "--preferences"],
+    "mangos-finder": ["mangos-finder", "--preferences"],
+}
+
+
+def app_settings_cmd(a):
+    did = (a.get_id() or "")[:-8].lower()
+    cmd = APP_SETTINGS.get(did)
+    return cmd if cmd and shutil.which(cmd[0]) else None
+
+
+def app_version(a):
+    """Version of the package (Debian or Flatpak) that installed the app's .desktop file."""
+    path = a.get_filename() or ""
+    if "/flatpak/" in path:
+        fid = (a.get_id() or "")[:-8]
+        for line in out(["flatpak", "info", fid]).splitlines():
+            k, _, v = line.strip().partition(":")
+            if k in ("Version", "Versione") and v.strip():
+                return v.strip()
+        return ""
+    pkg = out(["dpkg-query", "-S", path]).split(":", 1)[0].strip()
+    if not pkg or " " in pkg:
+        return ""
+    return out(["dpkg-query", "-W", "-f=${Version}", pkg]).strip()
+
+
+def about_app(a):
+    """A small "About" window like the Mac's: icon, name, version, description."""
+    w = Gtk.Window(title=tr(f"About {a.get_name()}", f"Informazioni su {a.get_name()}"))
+    w.set_resizable(False); w.set_position(Gtk.WindowPosition.CENTER)
+    w.set_type_hint(Gdk.WindowTypeHint.DIALOG); w.set_keep_above(True)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=24)
+    box.set_size_request(280, -1)
+    img = Gtk.Image()
+    ic = a.get_icon()
+    if ic is not None:
+        img.set_from_gicon(ic, Gtk.IconSize.DIALOG)
+    img.set_pixel_size(96)
+    box.pack_start(img, False, False, 4)
+    t = Gtk.Label(); t.set_markup("<span size='x-large' weight='bold'>%s</span>" % GLib.markup_escape_text(a.get_name()))
+    box.pack_start(t, False, False, 0)
+    ver = app_version(a)
+    if ver:
+        v = Gtk.Label(label=tr("Version ", "Versione ") + ver)
+        v.get_style_context().add_class("dim-label")
+        box.pack_start(v, False, False, 0)
+    desc = a.get_description() or a.get_generic_name() or ""
+    if desc:
+        d = Gtk.Label(label=desc, wrap=True, max_width_chars=36, justify=Gtk.Justification.CENTER)
+        box.pack_start(d, False, False, 6)
+    w.add(box)
+    w.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and w.destroy())
+    w.show_all()
+    w.present()
+
+
 class AppNames:
     """Window → app name, through the apps' .desktop files."""
 
@@ -596,8 +657,17 @@ class GlobalMenu:
             m.append(Gtk.SeparatorMenuItem())
             m.append(mitem(tr("Empty Trash…", "Svuota il Cestino…"), lambda: run(["mangos-finder", "trash:///"]),
                            icon="user-trash-symbolic"))
+            m.show_all()
             return m
         if a is not None:
+            m.append(mitem(tr(f"About {name}", f"Informazioni su {name}"), lambda: about_app(a),
+                           icon="help-about-symbolic"))
+            prefs = app_settings_cmd(a)
+            if prefs:
+                m.append(Gtk.SeparatorMenuItem())
+                m.append(mitem(tr("Settings…", "Impostazioni…"), lambda: run(prefs),
+                               icon="preferences-system-symbolic"))
+            m.append(Gtk.SeparatorMenuItem())
             m.append(mitem(tr(f"New {name} Window", f"Nuova finestra di {name}"),
                            lambda: a.launch([], Gdk.Display.get_default().get_app_launch_context()),
                            icon="window-new-symbolic"))
@@ -605,9 +675,11 @@ class GlobalMenu:
         m.append(mitem(tr(f"Hide {name}", f"Nascondi {name}"), lambda: self.hide_app(w), icon="view-conceal-symbolic"))
         m.append(mitem(tr("Hide Others", "Nascondi altre"), lambda: self.hide_others(w),
                        icon="view-restore-symbolic"))
+        m.append(mitem(tr("Show All", "Mostra tutte"), self.show_all_apps, icon="view-grid-symbolic"))
         m.append(Gtk.SeparatorMenuItem())
         m.append(mitem(tr(f"Quit {name}", f"Esci da {name}"), lambda: self.quit_app(w),
                        icon="window-close-symbolic", keys="⌘Q"))
+        m.show_all()      # without it the menu opened empty (build 74)
         return m
 
     def app_windows(self, w):
@@ -624,6 +696,11 @@ class GlobalMenu:
         for x in self.screen.get_windows():
             if x.get_window_type() == Wnck.WindowType.NORMAL and x.get_xid() not in mine:
                 x.minimize()
+
+    def show_all_apps(self):
+        for x in self.screen.get_windows():
+            if x.get_window_type() == Wnck.WindowType.NORMAL and x.is_minimized():
+                x.unminimize(Gtk.get_current_event_time() or GLib.get_monotonic_time() // 1000)
 
     def quit_app(self, w):
         t = Gtk.get_current_event_time() or GLib.get_monotonic_time() // 1000

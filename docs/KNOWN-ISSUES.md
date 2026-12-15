@@ -89,6 +89,15 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   the Xfce panel. With the desktop in front it shows "Mango Finder" and its
   menus, like the Mac. If the bar crashes 3 times within 2 minutes, the Xfce
   panel comes back for that session (log: ~/.cache/mangos/menubar.log).
+- The **app menu** (the app's name in bold) has About, Hide, Hide Others, Show
+  All and Quit for every app (it opened empty up to build 74). **Settings…**
+  appears only for apps MangOS can open on their settings directly (Firefox,
+  Terminal, Mango Finder); for the others it is left out rather than shown and
+  doing nothing. ⌘H / ⌥⌘H are not bound, so they are not shown.
+- **Firefox** uses the window manager's title bar (traffic lights) instead of
+  drawing its own grey buttons next to the tabs (`browser.tabs.inTitlebar` 0,
+  a default the user can change in Customize Toolbar > Title Bar): one row
+  more at the top. Firefox 153 ignores `widget.gtk.non-native-titlebar-buttons`.
 - The top bar is **see-through** (Top Bar settings → Transparency, 0–80%,
   default 30%) but not blurred, so over a dark wallpaper a light bar looks
   greyish; at high transparency text over a busy wallpaper is harder to read.

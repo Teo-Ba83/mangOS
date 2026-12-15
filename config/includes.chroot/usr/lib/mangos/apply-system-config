@@ -89,13 +89,16 @@ if $BUILD; then
   echo mangos > /etc/hostname
 fi
 
-# Firefox: follow the system light/dark look, no first-run noise.
+# Firefox: follow the system light/dark look, no first-run noise, traffic-light window buttons.
 mkdir -p /etc/firefox-esr
 cat > /etc/firefox-esr/mangos.js <<'FF'
 pref("browser.startup.homepage_override.mstone", "ignore");
 pref("browser.aboutwelcome.enabled", false);
 pref("widget.gtk.overlay-scrollbars.enabled", true);
 pref("layout.css.prefers-color-scheme.content-override", 2);
+// Window buttons from the window manager (the MangOS traffic lights) instead of Firefox's own
+// grey ones; the user can put the tabs back in the title bar (Customize Toolbar > Title Bar).
+pref("browser.tabs.inTitlebar", 0);
 FF
 
 # Launchpad: MangOS System Settings (mangos-settings) shown like on a Mac;
