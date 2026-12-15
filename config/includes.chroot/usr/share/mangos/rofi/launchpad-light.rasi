@@ -16,7 +16,8 @@ configuration {
 }
 window {
   fullscreen: true;
-  transparency: "screenshot";   /* "real" stays opaque under xfwm4: rofi's ARGB window is not blended */
+  /* screenshot: under xfwm4 the real mode stays opaque (see KNOWN-ISSUES) */
+  transparency: "screenshot";
   background-color: rgba(246,240,232,0.80);
   padding: 6% 12% 4% 12%;
 }
