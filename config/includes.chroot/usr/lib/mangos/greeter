@@ -194,7 +194,7 @@ class Greeter(Gtk.Window):
             pix = blurred(GdkPixbuf.Pixbuf.new_from_file(path), self.W, self.H, amount=36 if path == DEFAULT_BG else 8)
             dark = pix.copy()
             black = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, self.W, self.H); black.fill(0x000000ff)
-            black.composite(dark, 0, 0, self.W, self.H, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 40)
+            black.composite(dark, 0, 0, self.W, self.H, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 80)
             self.bg.set_from_pixbuf(dark)
         except Exception as e:
             print("mangos-greeter: background:", e, file=sys.stderr)

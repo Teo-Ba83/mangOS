@@ -6,6 +6,12 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-15 23:55
+en: A new login and lock screen like the Mac's: your wallpaper blurred, the date and a large clock, your picture and the password field. Sleep, Restart and Shut Down are below it at login.
+it: Nuova schermata di login e di blocco come su Mac: il tuo sfondo sfocato, la data e un grande orologio, la tua immagine e il campo password. Sotto ci sono Stop, Riavvia e Spegni.
+en: Setup Assistant: after installing, MangOS welcomes you step by step (language, Wi-Fi, your name and picture, light or dark, updates). You can open it again from Launchpad.
+it: Assistente Configurazione: dopo l'installazione MangOS ti accoglie passo per passo (lingua, Wi-Fi, nome e immagine, chiaro o scuro, aggiornamenti). Puoi riaprirlo dal Launchpad.
+
 ## 2026-12-15 22:17
 en: Click the app's name in the top bar for its menu, like on a Mac: About, Settings (where available), Hide, Hide Others, Show All and Quit. Firefox now has the traffic-light window buttons too.
 it: Clicca sul nome dell'app nella barra in alto per il suo menu, come su Mac: Informazioni, Impostazioni (dove disponibili), Nascondi, Nascondi altre, Mostra tutte ed Esci. Anche Firefox ora ha i pulsanti a semaforo.

@@ -358,3 +358,32 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   last choice on the same page (Calamares cannot hide it behind a button).
 - Installation is offline; updates are fetched after the first boot by the
   automatic security updates.
+
+## Login and lock screen, Setup Assistant
+
+- The login screen (`/usr/lib/mangos/greeter`, a LightDM greeter) is new in
+  this build. If it cannot start (a missing library, a Python error before it
+  talks to LightDM), `greeter-start` starts the standard GTK login screen
+  instead, so logging in always stays possible. If it fails *after* talking to
+  LightDM, LightDM shows the login again. Tested with LightDM 1.32 in test
+  mode (right password, wrong password) and in the VM test (switch user, wrong
+  password, right password); **not yet on the MacBook**.
+- The lock screen is the same screen (light-locker hands the unlock to
+  LightDM): only the locked user, no power buttons.
+- The background is the user's wallpaper, blurred: each session leaves a small
+  blurred copy in `/var/lib/mangos/login/<user>.jpg` at login and when the
+  look changes (the login screen runs as "lightdm" and cannot read home
+  folders). The first login after the update still shows the standard
+  background.
+- The installer (Calamares) writes `greeter-session=lightdm-greeter`; MangOS
+  makes its greeter Debian's `lightdm-greeter` choice (update-alternatives,
+  priority 90), and an install that named `lightdm-gtk-greeter` directly is
+  switched to that choice on update.
+- Setup Assistant: shown once per user at the first login after installing
+  (not in the live session, not to users who already saw the old welcome
+  window). Launchpad > Setup Assistant opens it again. Changing the language
+  or the update channel asks for the password (administrator), and a new
+  language is used after logging out and in, which the assistant does.
+- Profile pictures: initials, emoji (Noto Color Emoji) or a photo, saved
+  through AccountsService (the login screen reads it from there) and in
+  `~/.face`.
