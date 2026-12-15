@@ -1,0 +1,288 @@
+#!/usr/bin/python3
+"""MangOS self-test of the live desktop, for the build's virtual-machine test.
+
+Started inside the desktop session by selftest-relay (mangos-selftest.service)
+and does nothing unless the kernel command line has `mangos.selftest`
+(scripts/vm-selftest.py boots the ISO that way; a normal boot never has it).
+It checks what a person would notice at once: the top bar, the Dock, the
+desktop, the Mango menu, the Launchpad, that the main apps open (with the
+window manager's frame where MangOS asks for it) and that the app menu in the
+top bar is not empty; then the packages that must be in the image.
+
+Every result is a line "MANGOS-SELFTEST ..." in /run/mangos-selftest/log, which
+mangos-selftest.service copies to the serial port for the host to read.
+"SHOT <name>" asks the host for a screenshot; "DONE pass=N fail=M" ends the run.
+MANGOS_SELFTEST=1 runs it without the kernel parameter (trying it by hand).
+"""
+import ctypes, os, subprocess, sys, time
+
+if "mangos.selftest" not in open("/proc/cmdline").read().split() and not os.environ.get("MANGOS_SELFTEST"):
+    sys.exit(0)
+
+LOG = "/run/mangos-selftest/log"
+results = {"pass": 0, "fail": 0}
+
+
+def log(msg):
+    line = "MANGOS-SELFTEST " + msg
+    print(line, flush=True)
+    try:   # the service made the file (mode 666): no O_CREAT, see the service
+        fd = os.open(LOG, os.O_WRONLY | os.O_APPEND)
+        try:
+            os.write(fd, (line + "\n").encode())
+        finally:
+            os.close(fd)
+    except OSError as e:
+        print("selftest: cannot write %s: %s" % (LOG, e), file=sys.stderr)
+
+
+log("INFO self-test process started (uid %d, DISPLAY=%s)" % (os.getuid(), os.environ.get("DISPLAY")))
+import gi  # noqa: E402
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Wnck", "3.0")
+from gi.repository import Gdk, Gio, Gtk, Wnck  # noqa: E402
+log("INFO libraries loaded")
+
+BAR_H = 26             # the MangOS top bar
+APP_MENU_X = 70        # the app name in the top bar
+
+
+def check(name, ok, detail=""):
+    results["pass" if ok else "fail"] += 1
+    log(("PASS " if ok else "FAIL ") + name + (" :: " + detail if detail else ""))
+    return ok
+
+
+def shot(name):
+    log("SHOT " + name)
+    time.sleep(3)          # the host takes the picture in the meantime
+
+
+def out(cmd, timeout=30):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+    except Exception as e:
+        return 1, str(e)
+
+
+# ---- X input (XTest) and properties, through ctypes: no extra packages needed
+X = ctypes.cdll.LoadLibrary("libX11.so.6")
+XT = ctypes.cdll.LoadLibrary("libXtst.so.6")
+X.XOpenDisplay.restype = ctypes.c_void_p
+X.XOpenDisplay.argtypes = [ctypes.c_char_p]
+X.XStringToKeysym.restype = ctypes.c_ulong
+X.XStringToKeysym.argtypes = [ctypes.c_char_p]
+X.XKeysymToKeycode.restype = ctypes.c_ubyte
+X.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+X.XInternAtom.restype = ctypes.c_ulong
+X.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+X.XFlush.argtypes = [ctypes.c_void_p]
+X.XFree.argtypes = [ctypes.c_void_p]
+X.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+                                 ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                 ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+                                 ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p)]
+XT.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+XT.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+XT.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+DPY = None
+
+
+def click(x, y):
+    XT.XTestFakeMotionEvent(DPY, -1, x, y, 0)
+    X.XFlush(DPY); time.sleep(0.3)
+    XT.XTestFakeButtonEvent(DPY, 1, 1, 0)
+    XT.XTestFakeButtonEvent(DPY, 1, 0, 0)
+    X.XFlush(DPY)
+
+
+def key(name):
+    code = X.XKeysymToKeycode(DPY, X.XStringToKeysym(name.encode()))
+    XT.XTestFakeKeyEvent(DPY, code, 1, 0)
+    XT.XTestFakeKeyEvent(DPY, code, 0, 0)
+    X.XFlush(DPY)
+
+
+def cardinals(xid, prop):
+    atom = X.XInternAtom(DPY, prop.encode(), 0)
+    t, fmt, n, after, data = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p()
+    if X.XGetWindowProperty(DPY, xid, atom, 0, 64, 0, 6, ctypes.byref(t), ctypes.byref(fmt), ctypes.byref(n),
+                            ctypes.byref(after), ctypes.byref(data)) != 0 or not data.value:
+        return []
+    vals = list(ctypes.cast(data, ctypes.POINTER(ctypes.c_long))[:n.value])
+    X.XFree(data)
+    return vals
+
+
+def grab(x, y, w, h):
+    pb = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), x, y, w, h)
+    return pb.get_pixels() if pb is not None else b""
+
+
+def changed(a, b):
+    """How many pixels differ between two grabs of the same area (3 or 4 bytes each)."""
+    if not a or not b or len(a) != len(b):
+        return 0
+    step = 4 if len(a) % 4 == 0 and len(a) // 4 >= 1 else 3
+    return sum(1 for i in range(0, len(a), step) if a[i:i + 3] != b[i:i + 3])
+
+
+# ---- windows
+scr = None
+
+
+def windows():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    scr.force_update()
+    return list(scr.get_windows())
+
+
+def wait_for(pred, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        for w in windows():
+            try:
+                if pred(w):
+                    return w
+            except Exception:  # a window can vanish while we look at it
+                pass
+        time.sleep(1)
+    return None
+
+
+def cls(w):
+    return " ".join(x for x in (w.get_class_group_name(), w.get_class_instance_name(), w.get_name()) if x).lower()
+
+
+def run_app(desktop_id, label, names, framed=False, timeout=90):
+    """Open an app from its .desktop file (as the Dock does), check its window,
+    the frame when MangOS gives one, its menu in the top bar; then close it."""
+    info = Gio.DesktopAppInfo.new(desktop_id)
+    if not check(f"{label}: installed", info is not None, desktop_id):
+        return
+    old = {w.get_xid() for w in windows()}
+    try:
+        info.launch([], None)
+    except Exception as e:
+        check(f"{label}: opens", False, repr(e)); return
+    time.sleep(2)
+
+    def mine(w):
+        return (w.get_xid() not in old and w.get_window_type() == Wnck.WindowType.NORMAL
+                and any(n in cls(w) for n in names))
+    w = wait_for(mine, timeout)
+    if not check(f"{label}: opens", w is not None, "no window in %d s" % timeout):
+        return
+    if framed:
+        ext = cardinals(w.get_xid(), "_NET_FRAME_EXTENTS")
+        check(f"{label}: window frame with the traffic lights", len(ext) == 4 and ext[2] > 0, "extents %s" % ext)
+    time.sleep(8)          # let it draw (llvmpipe in the VM is slow)
+    w.activate(int(time.time()))
+    time.sleep(2)
+    shot("10-" + label.lower().replace(" ", "-"))
+    before = grab(0, BAR_H, 420, 420)
+    click(APP_MENU_X, BAR_H // 2)
+    time.sleep(2)
+    n = changed(before, grab(0, BAR_H, 420, 420))
+    check(f"{label}: app menu in the top bar", n > 6000, f"{n} pixels changed")
+    shot("11-" + label.lower().replace(" ", "-") + "-menu")
+    key("Escape"); time.sleep(1)
+    try:
+        w.close(int(time.time()))
+    except Exception:
+        pass
+    gone = wait_for(lambda x: False, 4) is None and all(x.get_xid() != w.get_xid() for x in windows())
+    if not gone:
+        time.sleep(6)
+        gone = all(x.get_xid() != w.get_xid() for x in windows())
+    check(f"{label}: closes", gone)
+
+
+def main():
+    global DPY, scr
+    Gtk.init([])
+    DPY = X.XOpenDisplay(None)
+    scr = Wnck.Screen.get_default()
+    log("INFO X and window list ready")
+    ver = ""
+    try:
+        ver = open("/usr/share/mangos/build-info").read().split("VERSION=", 1)[1].split()[0]
+    except (OSError, IndexError):
+        pass
+    log("START " + ver)
+
+    bar = wait_for(lambda w: w.get_window_type() == Wnck.WindowType.DOCK and "mangos-menubar" in cls(w), 240)
+    if check("top bar is running", bar is not None):
+        g = bar.get_geometry()
+        check("top bar sits at the top", g[1] == 0 and 20 <= g[3] <= 40, "geometry %s" % (g,))
+    check("Dock is running", wait_for(lambda w: "plank" in cls(w), 60) is not None)
+    check("desktop is drawn", wait_for(lambda w: w.get_window_type() == Wnck.WindowType.DESKTOP, 60) is not None)
+    log("INFO compositor %s" % ("on" if Gdk.Screen.get_default().is_composited() else "off"))
+    time.sleep(10)         # first-start bubbles settle
+    shot("01-desktop")
+
+    # Mango menu
+    before = grab(0, BAR_H, 420, 420)
+    click(16, BAR_H // 2)
+    time.sleep(2)
+    n = changed(before, grab(0, BAR_H, 420, 420))
+    check("Mango menu opens", n > 6000, f"{n} pixels changed")
+    shot("02-mango-menu")
+    key("Escape"); time.sleep(1)
+
+    # Launchpad: the themes must parse (build 71 showed an error instead of the apps)
+    for t in ("light", "dark"):
+        rc, txt = out(["rofi", "-theme", f"/usr/share/mangos/rofi/launchpad-{t}.rasi", "-dump-theme"])
+        check(f"Launchpad theme ({t}) parses", "Failed to parse" not in txt, txt.strip()[:160])
+    subprocess.Popen(["mangos-launchpad"], start_new_session=True)
+    time.sleep(6)
+    rc, _ = out(["pgrep", "-x", "rofi"])
+    check("Launchpad opens", rc == 0)
+    shot("03-launchpad")
+    key("Escape"); time.sleep(2)
+    out(["pkill", "-x", "rofi"])
+
+    # The Setup Assistant (shown after installing; the live session skips it)
+    subprocess.Popen(["mangos-setup-assistant", "--again"], start_new_session=True)
+    sa = wait_for(lambda w: w.get_window_type() == Wnck.WindowType.NORMAL and "setup-assistant" in cls(w), 90)
+    if check("Setup Assistant opens", sa is not None):
+        time.sleep(4); shot("04-setup-assistant")
+        sa.close(int(time.time())); time.sleep(2)
+
+    # Apps a person opens first. framed: MangOS gives them the window manager's title bar.
+    run_app("mangos-finder.desktop", "Mango Finder", ["mangos-finder", "mango finder"])
+    run_app("mangos-settings.desktop", "System Settings", ["mangos-settings"])
+    run_app("mangos-store.desktop", "Mango Store", ["mangos-store"])
+    run_app("mangos-drop.desktop", "Mango Drop", ["mangos-drop"])
+    run_app("firefox-esr.desktop", "Firefox", ["firefox"], framed=True, timeout=180)
+    run_app("ai.storyteller.wordcraft.desktop", "WordCraft", ["wordcraft"], framed=True, timeout=240)
+    run_app("ai.storyteller.pdfcraft.desktop", "PdfCraft", ["pdfcraft"], framed=True, timeout=240)
+    run_app("ai.storyteller.photocraft.desktop", "PhotoCraft", ["photocraft"], framed=True, timeout=240)
+
+    # What must be in the image
+    for pkg in ("localsend", "pdfcraft", "photocraft", "wordcraft", "artcraft-launcher", "mangos-system",
+                "gir1.2-lightdm-1"):
+        rc, v = out(["dpkg-query", "-W", "-f=${Version}", pkg])
+        check(f"package {pkg} installed", rc == 0 and v.strip() != "", v.strip())
+    rc, v = out(["dpkg-query", "-W", "-f=${Version}", "mangos-system"])
+    check("mangos-system is this build", v.strip() == ver, f"{v.strip()} vs build-info {ver}")
+    # The login screen must at least start (it falls back to the GTK one otherwise)
+    rc, txt = out(["python3", "-c", "import gi; gi.require_version('LightDM', '1'); "
+                   "from gi.repository import LightDM; print('ok')"])
+    check("login screen library loads", rc == 0 and "ok" in txt, txt.strip()[-160:])
+
+    log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # report, never hang the VM test
+        import traceback
+        for line in traceback.format_exc().splitlines():
+            log("TRACE " + line)
+        check("self-test ran to the end", False, repr(e))
+        log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))

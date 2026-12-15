@@ -85,6 +85,8 @@ XS
 
 # Services: Mac keyboard, MacBook fans, MangOS updates; no slow boot waits.
 systemctl enable keyd.service mbpfan.service mangos-updater.timer mangos-backup.timer mangos-flathub.timer >/dev/null 2>&1 || true
+# VM self-test relay: starts only when the kernel command line has mangos.selftest
+systemctl enable mangos-selftest.service >/dev/null 2>&1 || true
 systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
 
 # Automatic security updates from Debian

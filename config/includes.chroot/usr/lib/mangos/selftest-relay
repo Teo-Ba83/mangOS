@@ -1,0 +1,40 @@
+#!/bin/sh
+# VM test only (mangos-selftest.service, needs mangos.selftest on the kernel
+# command line): waits for the desktop session, starts the self-test inside it
+# as the session's user, and copies its log to the serial port for the host.
+out=/dev/ttyS0
+log=/run/mangos-selftest/log
+echo "MANGOS-SELFTEST BOOTED" > $out
+(
+  n=0
+  while [ $n -lt 60 ]; do
+    sleep 10; n=$((n + 1))
+    pid=$(pgrep -o -x xfce4-session || true)
+    if [ -n "$pid" ] && [ "$(stat -c %U /proc/$pid 2>/dev/null)" != root ]; then
+      user=$(stat -c %U /proc/$pid)
+      env=$(tr '\0' '\n' < /proc/$pid/environ | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|LANG|LANGUAGE|HOME|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=')
+      echo "MANGOS-SELFTEST INFO session of $user found (xfce4-session $pid)" > $out
+      sleep 20   # let the autostart programs come up
+      # shellcheck disable=SC2086
+      runuser -u "$user" -- env $env /usr/lib/mangos/selftest > /run/mangos-selftest/stderr 2>&1 &
+      st=$!
+      # heartbeat while it runs: where it is, and its last messages
+      while kill -0 $st 2>/dev/null; do
+        sleep 60
+        kill -0 $st 2>/dev/null || break
+        ps -o pid=,stat=,wchan:24=,etime=,args= --ppid $st -p $st 2>/dev/null | sed 's/^/MANGOS-SELFTEST INFO ps: /' > $out
+        tail -n 3 /run/mangos-selftest/stderr | sed 's/^/MANGOS-SELFTEST INFO stderr: /' > $out
+      done
+      if ! grep -q "MANGOS-SELFTEST DONE" $log; then   # died before it could report
+        tail -n 20 /run/mangos-selftest/stderr | sed 's/^/MANGOS-SELFTEST INFO stderr: /' > $out
+        echo "MANGOS-SELFTEST FAIL self-test ran to the end :: it stopped, see stderr above" > $out
+        echo "MANGOS-SELFTEST DONE pass=0 fail=1" > $out
+      fi
+      exit 0
+    fi
+    [ $((n % 6)) -eq 0 ] && echo "MANGOS-SELFTEST INFO no desktop session yet ($((n * 10)) s)" > $out
+  done
+  echo "MANGOS-SELFTEST FAIL desktop session started :: no xfce4-session after 10 minutes" > $out
+  echo "MANGOS-SELFTEST DONE pass=0 fail=1" > $out
+) &
+exec tail -n +1 -F $log > $out

@@ -22,6 +22,10 @@ on:
         description: "Fail if the ArtCraft apps cannot be downloaded"
         type: boolean
         default: false
+      skip_vm_test:
+        description: "Skip the virtual-machine test of the ISO"
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # releases of this repository
@@ -98,6 +102,28 @@ jobs:
       - name: Show the end of the build log (on failure)
         if: failure()
         run: tail -80 build.log || true
+
+      # Boots the new ISO in a virtual machine (KVM) and runs the desktop
+      # self-test in it (/usr/lib/mangos/selftest): top bar, Dock, Mango menu,
+      # Launchpad, Setup Assistant, the main apps with their menus, packages.
+      # A failure stops the build here: nothing is signed or published.
+      - name: Test the ISO in a virtual machine
+        if: ${{ !inputs.skip_vm_test }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils xorriso imagemagick
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          python3 scripts/vm-selftest.py out/MangOS-*-amd64.iso vm-test --timeout 1500
+
+      - name: Keep the VM test screenshots
+        if: ${{ always() && !inputs.skip_vm_test }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-test-build-${{ github.run_number }}
+          path: vm-test/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - uses: sigstore/cosign-installer@v3
         with:

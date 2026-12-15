@@ -1,0 +1,15 @@
+[Unit]
+Description=MangOS self-test of the desktop (VM test only)
+# Only when the build's VM test boots the ISO with this parameter; never on a normal boot.
+ConditionKernelCommandLine=mangos.selftest
+After=local-fs.target
+
+[Service]
+Type=simple
+# Folder not world-writable: in a sticky world-writable folder fs.protected_regular
+# would stop the session user from opening root's log file.
+ExecStartPre=/bin/sh -c 'mkdir -p /run/mangos-selftest && chmod 755 /run/mangos-selftest && : > /run/mangos-selftest/log && chmod 666 /run/mangos-selftest/log'
+ExecStart=/usr/lib/mangos/selftest-relay
+
+[Install]
+WantedBy=multi-user.target
