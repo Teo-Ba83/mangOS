@@ -1,0 +1,7 @@
+#!/bin/sh
+# MangOS: open photocraft with the window manager's title bar (the traffic lights, like WordCraft)
+# instead of its own Windows-style one, also in sessions started before the update set
+# PHOTOCRAFT_TITLEBAR. A value set by the user (e.g. PHOTOCRAFT_TITLEBAR=app) still wins.
+: "${PHOTOCRAFT_TITLEBAR:=${CRAFT_TITLEBAR:-system}}"
+export PHOTOCRAFT_TITLEBAR
+exec /usr/bin/photocraft "$@"

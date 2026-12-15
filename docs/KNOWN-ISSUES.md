@@ -152,7 +152,10 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   get the window manager's title bar with the traffic lights, like WordCraft.
   `PHOTOCRAFT_TITLEBAR=app` (etc.) brings their own bar back. The **ArtCraft
   Launcher** (0.20.9) has no such switch: it always draws its own bar and
-  buttons. Takes effect at the next login after the update.
+  buttons. `/usr/local/bin/pdfcraft` and `/usr/local/bin/photocraft` set the
+  variable too and start the app in `/usr/bin`, so it also works in a session
+  that was open before the update (build 73 needed a new login; the Dock kept
+  the old environment).
 
 ## Updates
 
