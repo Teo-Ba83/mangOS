@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Setup Assistant
+Name[it]=Assistente Configurazione
+Comment=Language, Wi-Fi, profile picture, look and updates, step by step
+Comment[it]=Lingua, Wi-Fi, immagine del profilo, aspetto e aggiornamenti, passo per passo
+Exec=mangos-setup-assistant --again
+Icon=mangos-logo
+Categories=Settings;System;
+Keywords=setup;welcome;first;assistente;configurazione;benvenuto;

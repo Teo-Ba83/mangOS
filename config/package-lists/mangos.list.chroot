@@ -132,6 +132,7 @@ plank
 rofi
 lightdm
 lightdm-gtk-greeter
+gir1.2-lightdm-1
 accountsservice
 appstream
 gir1.2-appstream-1.0

@@ -1,0 +1,604 @@
+#!/usr/bin/python3
+"""Setup Assistant: the first thing a new user sees after installing MangOS,
+laid out like the Mac's. Full screen over the blurred wallpaper, one card per
+step: Hello, Language, Wi-Fi, Your Profile (name + picture), Appearance,
+Updates, Ready.
+
+   mangos-setup-assistant [--again]
+
+Done once per user (~/.config/mangos/welcome-done, like the old welcome
+window). --again shows it even when done (Launchpad > Setup Assistant).
+Changes that need the administrator (language, beta channel) are made at the
+end, with one password request each."""
+import os, subprocess, sys, threading
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
+import cairo
+from mangos import LANGS, blurred, load_css, wallpaper_path
+
+CFG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mangos")
+UPDATER = "/usr/lib/mangos/mangos-updater"
+
+CSS = b"""
+.sa-bg { background: #2b2b2b; }
+.sa-card { background: alpha(@theme_bg_color, .94); border-radius: 22px; padding: 34px 44px 26px 44px;
+           box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+.sa-title { font-size: 26px; font-weight: 800; }
+.sa-sub { font-size: 13px; opacity: .68; }
+.sa-hello { font-size: 92px; font-weight: 300; color: white; text-shadow: 0 2px 18px rgba(0,0,0,.45); }
+.sa-hello-sub { font-size: 17px; font-weight: 600; color: white; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+.sa-go { border-radius: 999px; min-width: 52px; min-height: 52px; padding: 0; background: rgba(255,255,255,.88);
+         border: none; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.sa-go image { color: #1d1d1f; }
+.sa-list { border-radius: 12px; border: 1px solid alpha(currentColor, .14); background: alpha(currentColor, .025); }
+.sa-list row { padding: 9px 12px; }
+.sa-list row:selected { background: #0A84FF; color: white; border-radius: 8px; }
+.sa-dot { min-width: 7px; min-height: 7px; border-radius: 99px; background: alpha(currentColor, .22); }
+.sa-dot.on { background: #0A84FF; }
+.sa-pick { border-radius: 99px; padding: 3px; border: 3px solid transparent; background: none; }
+.sa-pick.selected { border-color: #0A84FF; }
+.sa-look { border-radius: 14px; padding: 8px; border: 3px solid transparent; }
+.sa-look.selected { border-color: #0A84FF; }
+.sa-ok { color: #30D158; }
+button.sa-primary { background: #0A84FF; color: white; border-radius: 8px; padding: 6px 22px; border: none;
+                    font-weight: 600; }
+button.sa-primary:disabled { opacity: .45; }
+button.sa-link { background: none; border: none; box-shadow: none; color: #0A84FF; padding: 6px 10px; }
+"""
+
+HELLOS = ["Ciao", "Hello", "Bonjour", "Hola", "Hallo", "Olá", "Hej", "Привіт", "Cześć", "Salut", "Hoi"]
+COLORS = ["#FF9F0A", "#0A84FF", "#30D158", "#BF5AF2", "#FF453A", "#5E5CE6", "#FF375F", "#8E8E93"]
+EMOJI = ["🥭", "🐱", "🐶", "🦊", "🐼", "🌻", "🎸", "⚽", "🚀", "🎨", "📚", "☕"]
+
+
+def T(en, it):
+    """Translation that follows the language picked in the assistant itself."""
+    lang = os.environ.get("LANGUAGE") or os.environ.get("LANG") or ""
+    return it if lang.startswith("it") else en
+
+
+def run(cmd, timeout=40):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           env=dict(os.environ, LC_ALL="C"))
+        return p.returncode, p.stdout
+    except Exception:
+        return 1, ""
+
+
+def in_thread(work, done):
+    def go():
+        r = work()
+        GLib.idle_add(lambda: (done(r), False)[1])
+    threading.Thread(target=go, daemon=True).start()
+
+
+# ------------------------------------------------------------ the picture ---
+def round_avatar(draw, size=256):
+    """A round picture: draw(cr, size) paints inside a circle."""
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(surf)
+    cr.arc(size / 2, size / 2, size / 2, 0, 6.2832); cr.clip()
+    draw(cr, size)
+    return Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
+
+
+def hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def initials_pixbuf(name, color, size=256):
+    letters = "".join(w[0] for w in name.split()[:2]).upper() or "?"
+
+    def draw(cr, s):
+        r, g, b = hex_rgb(color)
+        grad = cairo.LinearGradient(0, 0, 0, s)
+        grad.add_color_stop_rgb(0, min(1, r + .12), min(1, g + .12), min(1, b + .12))
+        grad.add_color_stop_rgb(1, r * .85, g * .85, b * .85)
+        cr.set_source(grad); cr.paint()
+        lay = PangoCairo.create_layout(cr)
+        lay.set_font_description(Pango.FontDescription("Inter Semi-Bold %d" % int(s * .34)))
+        lay.set_text(letters, -1)
+        _ink, log = lay.get_pixel_extents()
+        cr.set_source_rgb(1, 1, 1)
+        cr.move_to((s - log.width) / 2 - log.x, (s - log.height) / 2 - log.y)
+        PangoCairo.show_layout(cr, lay)
+    return round_avatar(draw, size)
+
+
+def emoji_pixbuf(ch, size=256):
+    def draw(cr, s):
+        grad = cairo.LinearGradient(0, 0, 0, s)
+        grad.add_color_stop_rgb(0, .93, .93, .95); grad.add_color_stop_rgb(1, .80, .81, .85)
+        cr.set_source(grad); cr.paint()
+        lay = PangoCairo.create_layout(cr)
+        lay.set_font_description(Pango.FontDescription("Noto Color Emoji %d" % int(s * .40)))
+        lay.set_text(ch, -1)
+        _ink, log = lay.get_pixel_extents()
+        cr.move_to((s - log.width) / 2 - log.x, (s - log.height) / 2 - log.y)
+        PangoCairo.show_layout(cr, lay)
+    return round_avatar(draw, size)
+
+
+def photo_pixbuf(path, size=256):
+    pix = GdkPixbuf.Pixbuf.new_from_file(path)
+    pix = pix.apply_embedded_orientation() or pix
+    w, h = pix.get_width(), pix.get_height()
+    side = min(w, h)
+    pix = pix.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side).scale_simple(
+        size, size, GdkPixbuf.InterpType.HYPER)
+
+    def draw(cr, s):
+        Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0); cr.paint()
+    return round_avatar(draw, size)
+
+
+def accounts_user():
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        mgr = Gio.DBusProxy.new_sync(bus, 0, None, "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+                                     "org.freedesktop.Accounts", None)
+        path = mgr.call_sync("FindUserById", GLib.Variant("(x)", (os.getuid(),)), 0, 5000, None).unpack()[0]
+        return Gio.DBusProxy.new_sync(bus, 0, None, "org.freedesktop.Accounts", path,
+                                      "org.freedesktop.Accounts.User", None)
+    except Exception as e:
+        print("setup-assistant: AccountsService:", e, file=sys.stderr)
+        return None
+
+
+def real_name():
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0]
+
+
+# --------------------------------------------------------------- window -----
+class Assistant(Gtk.Window):
+    STEPS = ["hello", "language", "wifi", "profile", "look", "updates", "ready"]
+
+    def __init__(self):
+        super().__init__(title=T("Setup Assistant", "Assistente Configurazione"))
+        self.set_icon_name("mangos-logo")
+        self.lang_now = os.environ.get("LANG", "en_US.UTF-8")
+        self.lang = self.lang_now
+        self.name = real_name()
+        self.picture = None             # ("initials", color) | ("emoji", ch) | ("photo", path)
+        self.mode = (open(os.path.join(CFG, "appearance")).read().strip()
+                     if os.path.exists(os.path.join(CFG, "appearance")) else "light")
+        self.beta = run([UPDATER, "status"])[1].find("channel=beta") >= 0
+        self.step = int(os.environ.get("MANGOS_SA_STEP", "0") or 0)    # for screenshots
+
+        scr = self.get_screen()
+        mon = scr.get_display().get_primary_monitor() or scr.get_display().get_monitor(0)
+        geo = mon.get_geometry()
+        self.W, self.H = geo.width, geo.height
+        ov = Gtk.Overlay(); self.add(ov)
+        self.bg = Gtk.Image(); ov.add(self.bg); self.set_background()
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=260)
+        ov.add_overlay(self.stack)
+        self.connect("key-press-event", self.on_key)
+        self.connect("destroy", Gtk.main_quit)
+        self.fullscreen()
+        self.show_page()
+
+    def set_background(self):
+        try:
+            pix = blurred(GdkPixbuf.Pixbuf.new_from_file(wallpaper_path()), self.W, self.H, amount=40)
+            # a little darker, so white text reads on light wallpapers too
+            dark = pix.copy()
+            black = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, self.W, self.H); black.fill(0x000000ff)
+            black.composite(dark, 0, 0, self.W, self.H, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 56)
+            self.bg.set_from_pixbuf(dark)
+        except Exception:
+            self.bg.get_style_context().add_class("sa-bg")
+
+    def on_key(self, _w, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.STEPS[self.step] == "hello":
+            self.next(); return True
+        return False
+
+    # navigation ----------------------------------------------------------
+    def show_page(self):
+        name = self.STEPS[self.step]
+        old = self.stack.get_child_by_name(name)
+        if old:
+            old.destroy()                  # rebuilt each time: follows the chosen language
+        page = getattr(self, "page_" + name)()
+        page.show_all()
+        self.stack.add_named(page, name)
+        self.stack.set_visible_child_name(name)
+
+    def next(self, *_):
+        if self.step < len(self.STEPS) - 1:
+            self.step += 1; self.show_page()
+
+    def back(self, *_):
+        if self.step > 0:
+            self.step -= 1; self.show_page()
+
+    def card(self, icon, title, sub, body, cont_label=None, cont_cb=None, can_go=True):
+        """The white card in the middle; returns (outer, continue button)."""
+        outer = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        c.get_style_context().add_class("sa-card"); c.set_size_request(min(640, self.W - 60), -1)
+        outer.pack_start(c, False, False, 0)
+        if icon:
+            img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG); img.set_pixel_size(56)
+            c.pack_start(img, False, False, 0)
+        t = Gtk.Label(label=title); t.get_style_context().add_class("sa-title"); c.pack_start(t, False, False, 0)
+        if sub:
+            s = Gtk.Label(label=sub, wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=60)
+            s.get_style_context().add_class("sa-sub"); c.pack_start(s, False, False, 0)
+        c.pack_start(body, True, True, 10)
+        bar = Gtk.Box(spacing=8, margin_top=8)
+        back = Gtk.Button(label=T("Back", "Indietro")); back.get_style_context().add_class("sa-link")
+        back.connect("clicked", self.back); bar.pack_start(back, False, False, 0)
+        dots = Gtk.Box(spacing=7, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        for i in range(1, len(self.STEPS)):
+            d = Gtk.Box(); d.get_style_context().add_class("sa-dot")
+            if i == self.step:
+                d.get_style_context().add_class("on")
+            dots.pack_start(d, False, False, 0)
+        bar.set_center_widget(dots)
+        go = Gtk.Button(label=cont_label or T("Continue", "Continua"))
+        go.get_style_context().add_class("sa-primary"); go.set_sensitive(can_go)
+        go.connect("clicked", cont_cb or self.next); bar.pack_end(go, False, False, 0)
+        c.pack_end(bar, False, False, 0)
+        GLib.idle_add(go.grab_focus)
+        return outer, go
+
+    # pages ---------------------------------------------------------------
+    def page_hello(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
+                      halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        st = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=700)
+        for i, h in enumerate(HELLOS):
+            l = Gtk.Label(label=h); l.get_style_context().add_class("sa-hello"); st.add_named(l, str(i))
+        box.pack_start(st, False, False, 0)
+        sub = Gtk.Label(label=T("Welcome to MangOS. Let's set up a few things.",
+                                "Benvenuto in MangOS. Prepariamo alcune cose."))
+        sub.get_style_context().add_class("sa-hello-sub"); box.pack_start(sub, False, False, 0)
+        go = Gtk.Button(halign=Gtk.Align.CENTER, margin_top=26)
+        go.add(Gtk.Image.new_from_icon_name("go-next-symbolic", Gtk.IconSize.LARGE_TOOLBAR))
+        go.get_style_context().add_class("sa-go"); go.connect("clicked", self.next)
+        go.set_tooltip_text(T("Continue", "Continua"))
+        box.pack_start(go, False, False, 0)
+        self.hello_i = 0
+
+        def cycle():
+            if not st.get_mapped() and self.STEPS[self.step] != "hello":
+                return False
+            self.hello_i = (self.hello_i + 1) % len(HELLOS); st.set_visible_child_name(str(self.hello_i))
+            return True
+        GLib.timeout_add(2200, cycle)
+        return box
+
+    def page_language(self):
+        lb = Gtk.ListBox(); lb.get_style_context().add_class("sa-list")
+        sel = None
+        for code, name in LANGS:
+            row = Gtk.ListBoxRow(); row.code = code
+            row.add(Gtk.Label(label=name, xalign=0)); lb.add(row)
+            if code.split(".")[0] == self.lang.split(".")[0]:
+                sel = row
+        if sel:
+            lb.select_row(sel)
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc.set_size_request(-1, 300)
+        sc.add(lb)
+        if sel:
+            GLib.idle_add(lambda: (sel.grab_focus(), False)[1])
+
+        def chosen(*_):
+            r = lb.get_selected_row()
+            if r:
+                self.lang = r.code
+                os.environ["LANGUAGE"] = r.code.split("_")[0] + ":en"   # the next pages follow it
+            self.next()
+        lb.connect("row-activated", chosen)
+        outer, _go = self.card("preferences-desktop-locale", T("Language", "Lingua"),
+                               T("Choose the language for menus and apps.", "Scegli la lingua di menu e app."),
+                               sc, cont_cb=chosen)
+        return outer
+
+    def page_wifi(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        status = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        st_icon = Gtk.Image.new_from_icon_name("content-loading-symbolic", Gtk.IconSize.BUTTON)
+        st_lab = Gtk.Label(label=T("Checking the connection…", "Controllo la connessione…"))
+        status.pack_start(st_icon, False, False, 0); status.pack_start(st_lab, False, False, 0)
+        body.pack_start(status, False, False, 0)
+        lb = Gtk.ListBox(); lb.get_style_context().add_class("sa-list")
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc.set_size_request(-1, 230); sc.add(lb)
+        body.pack_start(sc, True, True, 0)
+        pw_box = Gtk.Box(spacing=8)
+        pw = Gtk.Entry(visibility=False, placeholder_text=T("Password", "Password"), hexpand=True)
+        join = Gtk.Button(label=T("Join", "Connetti"))
+        pw_box.pack_start(pw, True, True, 0); pw_box.pack_start(join, False, False, 0)
+        body.pack_start(pw_box, False, False, 0)
+        pw_box.set_no_show_all(True)
+        outer, go = self.card("network-wireless", T("Wi-Fi", "Wi-Fi"),
+                              T("Choose a network to connect to the internet.",
+                                "Scegli una rete per collegarti a internet."), body)
+        go.set_label(T("Continue", "Continua"))
+
+        def show_state(r):
+            online, nets = r
+            if online:
+                st_icon.set_from_icon_name("emblem-ok-symbolic", Gtk.IconSize.BUTTON)
+                st_icon.get_style_context().add_class("sa-ok")
+                st_lab.set_text(T("You are connected to the internet.", "Sei connesso a internet."))
+            else:
+                st_icon.set_from_icon_name("network-offline-symbolic", Gtk.IconSize.BUTTON)
+                st_lab.set_text(T("Not connected yet. You can also do this later from the top bar.",
+                                  "Non ancora connesso. Puoi farlo anche dopo dalla barra in alto."))
+                go.set_label(T("Not Now", "Non ora"))
+            for ch in lb.get_children():
+                ch.destroy()
+            for ssid, sig, sec, used in nets:
+                row = Gtk.ListBoxRow(); row.ssid, row.sec = ssid, sec
+                h = Gtk.Box(spacing=10)
+                lvl = "excellent" if sig > 75 else "good" if sig > 50 else "ok" if sig > 25 else "weak"
+                h.pack_start(Gtk.Image.new_from_icon_name("network-wireless-signal-%s-symbolic" % lvl,
+                                                          Gtk.IconSize.BUTTON), False, False, 0)
+                h.pack_start(Gtk.Label(label=ssid, xalign=0), True, True, 0)
+                if used:
+                    h.pack_start(Gtk.Image.new_from_icon_name("object-select-symbolic", Gtk.IconSize.BUTTON),
+                                 False, False, 0)
+                if sec and sec != "--":
+                    h.pack_start(Gtk.Image.new_from_icon_name("changes-prevent-symbolic", Gtk.IconSize.BUTTON),
+                                 False, False, 0)
+                row.add(h); lb.add(row)
+            if not nets:
+                l = Gtk.Label(label=T("No Wi-Fi networks found.", "Nessuna rete Wi-Fi trovata."), margin=14)
+                l.get_style_context().add_class("sa-sub"); lb.add(l)
+            lb.show_all()
+
+        def probe():
+            online = run(["nmcli", "-t", "networking", "connectivity", "check"], 15)[1].strip() == "full"
+            rc, out = run(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"], 30)
+            seen, nets = set(), []
+            for line in out.splitlines():
+                parts = line.replace("\\:", "\x00").split(":")
+                if len(parts) < 4:
+                    continue
+                used, ssid, sig, sec = [p.replace("\x00", ":") for p in parts[:4]]
+                if not ssid or ssid in seen:
+                    continue
+                seen.add(ssid)
+                nets.append((ssid, int(sig or 0), sec, used == "*"))
+            nets.sort(key=lambda n: (not n[3], -n[1]))
+            return online, nets[:14]
+
+        def pick(_lb, row):
+            if not row or not hasattr(row, "ssid"):
+                return
+            self.wifi_target = row
+            if row.sec and row.sec != "--":
+                pw_box.set_no_show_all(False); pw_box.show_all(); pw.grab_focus()
+            else:
+                connect()
+
+        def connect(*_):
+            row = getattr(self, "wifi_target", None)
+            if not row:
+                return
+            cmd = ["nmcli", "device", "wifi", "connect", row.ssid]
+            if pw.get_text():
+                cmd += ["password", pw.get_text()]
+            st_icon.set_from_icon_name("content-loading-symbolic", Gtk.IconSize.BUTTON)
+            st_lab.set_text(T("Connecting to “%s”…", "Connessione a “%s”…") % row.ssid)
+            join.set_sensitive(False)
+
+            def after(r):
+                join.set_sensitive(True)
+                if r[0] != 0:
+                    st_icon.set_from_icon_name("dialog-warning-symbolic", Gtk.IconSize.BUTTON)
+                    st_lab.set_text(T("Could not join “%s”. Check the password.",
+                                      "Impossibile connettersi a “%s”. Controlla la password.") % row.ssid)
+                    return
+                pw.set_text(""); pw_box.hide(); go.set_label(T("Continue", "Continua"))
+                in_thread(probe, show_state)
+            in_thread(lambda: run(cmd, 60), after)
+
+        lb.connect("row-activated", pick)
+        join.connect("clicked", connect); pw.connect("activate", connect)
+        in_thread(probe, show_state)
+        return outer
+
+    def page_profile(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        big = Gtk.Image(halign=Gtk.Align.CENTER); body.pack_start(big, False, False, 0)
+        name = Gtk.Entry(text=self.name, halign=Gtk.Align.CENTER, width_chars=28,
+                         placeholder_text=T("Full name", "Nome e cognome"))
+        name.set_alignment(0.5); body.pack_start(name, False, False, 0)
+        if self.picture is None:
+            self.picture = ("initials", COLORS[0])
+        picks = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=10,
+                            min_children_per_line=10, column_spacing=4, row_spacing=4,
+                            halign=Gtk.Align.CENTER, homogeneous=True)
+        body.pack_start(picks, False, False, 0)
+        buttons = []
+
+        def render():
+            n = name.get_text().strip() or self.name
+            kind, val = self.picture
+            try:
+                pix = (initials_pixbuf(n, val) if kind == "initials" else emoji_pixbuf(val) if kind == "emoji"
+                       else photo_pixbuf(val))
+            except Exception:
+                pix = initials_pixbuf(n, COLORS[0])
+            big.set_from_pixbuf(pix.scale_simple(112, 112, GdkPixbuf.InterpType.HYPER))
+            for b in buttons:
+                (b.get_style_context().add_class if b.choice == self.picture
+                 else b.get_style_context().remove_class)("selected")
+
+        def choose(_b, choice):
+            self.picture = choice; render()
+
+        def add(pix, choice, tip=None):
+            b = Gtk.Button(); b.choice = choice; b.get_style_context().add_class("sa-pick")
+            b.add(Gtk.Image.new_from_pixbuf(pix.scale_simple(38, 38, GdkPixbuf.InterpType.HYPER)))
+            if tip:
+                b.set_tooltip_text(tip)
+            b.connect("clicked", choose, choice); picks.add(b); buttons.append(b)
+
+        first = (name.get_text().strip() or self.name)
+        for col in COLORS[:4]:
+            add(initials_pixbuf(first, col, 76), ("initials", col))
+        for ch in EMOJI[:6]:
+            add(emoji_pixbuf(ch, 76), ("emoji", ch))
+
+        def from_file(*_):
+            d = Gtk.FileChooserNative.new(T("Choose a Photo", "Scegli una foto"), self, Gtk.FileChooserAction.OPEN,
+                                          None, None)
+            f = Gtk.FileFilter(); f.add_pixbuf_formats(); f.set_name(T("Pictures", "Immagini")); d.add_filter(f)
+            pics = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+            if pics and os.path.isdir(pics):
+                d.set_current_folder(pics)
+            if d.run() == Gtk.ResponseType.ACCEPT:
+                self.picture = ("photo", d.get_filename()); render()
+        photo = Gtk.Button(label=T("Choose a Photo…", "Scegli una foto…"), halign=Gtk.Align.CENTER)
+        photo.get_style_context().add_class("sa-link"); photo.connect("clicked", from_file)
+        body.pack_start(photo, False, False, 0)
+
+        def changed(*_):
+            if self.picture[0] == "initials":
+                render()
+        name.connect("changed", changed)
+
+        def cont(*_):
+            self.name = name.get_text().strip() or self.name
+            self.next()
+        name.connect("activate", cont)
+        render()
+        GLib.idle_add(lambda: (name.select_region(-1, -1), name.set_position(-1), False)[2])
+        outer, _go = self.card(None, T("Your Profile", "Il tuo profilo"),
+                               T("Your name and picture appear on the login and lock screen.",
+                                 "Nome e immagine compaiono nella schermata di login e di blocco."),
+                               body, cont_cb=cont)
+        return outer
+
+    def page_look(self):
+        body = Gtk.Box(spacing=26, halign=Gtk.Align.CENTER)
+        cards = {}
+
+        def refresh():
+            for m, b in cards.items():
+                (b.get_style_context().add_class if m == self.mode else b.get_style_context().remove_class)("selected")
+
+        def pick(_w, _e, m):
+            self.mode = m; refresh()
+            subprocess.Popen(["mangos-appearance", m])
+            GLib.timeout_add(900, lambda: (self.set_background(), False)[1])
+        for m, label in (("light", T("Light", "Chiaro")), ("dark", T("Dark", "Scuro"))):
+            ev = Gtk.EventBox(); v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            v.get_style_context().add_class("sa-look")
+            try:
+                pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(f"/usr/share/backgrounds/mangos/mangos-{m}.png",
+                                                              210, 132, False)
+                v.pack_start(Gtk.Image.new_from_pixbuf(pix), False, False, 0)
+            except Exception:
+                pass
+            v.pack_start(Gtk.Label(label=label), False, False, 0)
+            ev.add(v); ev.connect("button-press-event", pick, m)
+            body.pack_start(ev, False, False, 0); cards[m] = v
+        refresh()
+        outer, _go = self.card(None, T("Choose Your Look", "Scegli l'aspetto"),
+                               T("You can change it any time in System Settings > Appearance.",
+                                 "Puoi cambiarlo quando vuoi in Impostazioni di Sistema > Aspetto."), body)
+        return outer
+
+    def page_updates(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        info = Gtk.Label(wrap=True, max_width_chars=58, xalign=0, label=T(
+            "MangOS checks for updates by itself and installs them in the background. Every update is "
+            "signed and verified before it is installed.",
+            "MangOS cerca gli aggiornamenti da solo e li installa in background. Ogni aggiornamento è "
+            "firmato e verificato prima dell'installazione."))
+        body.pack_start(info, False, False, 0)
+        row = Gtk.Box(spacing=12)
+        t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t.pack_start(Gtk.Label(label=T("Receive beta versions", "Ricevi le versioni beta"), xalign=0), False, False, 0)
+        s = Gtk.Label(label=T("New features first, with a little more risk.",
+                              "Le novità prima degli altri, con un po' più di rischio."), xalign=0)
+        s.get_style_context().add_class("sa-sub"); t.pack_start(s, False, False, 0)
+        row.pack_start(t, True, True, 0)
+        sw = Gtk.Switch(active=self.beta, valign=Gtk.Align.CENTER)
+        sw.connect("notify::active", lambda w, _p: setattr(self, "beta", w.get_active()))
+        row.pack_end(sw, False, False, 0)
+        body.pack_start(row, False, False, 0)
+        outer, _go = self.card("software-update-available", T("Software Update", "Aggiornamento Software"), None, body)
+        return outer
+
+    def page_ready(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        try:
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_size("/usr/share/mangos/logo/mangos-logo.svg", 96, 96)
+            body.pack_start(Gtk.Image.new_from_pixbuf(pix), False, False, 0)
+        except Exception:
+            pass
+        self.lang_changed = self.lang.split(".")[0] != self.lang_now.split(".")[0]
+        if self.lang_changed:
+            l = Gtk.Label(wrap=True, max_width_chars=56, justify=Gtk.Justification.CENTER, label=T(
+                "The new language is used after you log out and back in: MangOS will do it for you.",
+                "La nuova lingua si usa dopo essere usciti e rientrati: MangOS lo farà per te."))
+            l.get_style_context().add_class("sa-sub"); body.pack_start(l, False, False, 0)
+        outer, go = self.card(None, T("Welcome to MangOS", "Benvenuto in MangOS"),
+                              T("Everything is ready. Have fun!", "È tutto pronto. Buon divertimento!"), body,
+                              cont_label=T("Start Using MangOS", "Inizia a usare MangOS"), cont_cb=self.finish)
+        return outer
+
+    # the end -------------------------------------------------------------
+    def save_profile(self):
+        kind, val = self.picture or ("initials", COLORS[0])
+        try:
+            pix = (initials_pixbuf(self.name, val) if kind == "initials" else emoji_pixbuf(val)
+                   if kind == "emoji" else photo_pixbuf(val))
+            face = os.path.expanduser("~/.face")
+            pix.savev(face, "png", [], [])
+        except Exception as e:
+            print("setup-assistant: picture:", e, file=sys.stderr); face = None
+        u = accounts_user()
+        if not u:
+            return
+        try:
+            if face:
+                u.call_sync("SetIconFile", GLib.Variant("(s)", (face,)), 0, 10000, None)
+            if self.name and self.name != real_name():
+                u.call_sync("SetRealName", GLib.Variant("(s)", (self.name,)), 0, 10000, None)
+        except Exception as e:
+            print("setup-assistant: AccountsService:", e, file=sys.stderr)
+
+    def finish(self, *_):
+        self.hide()
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        self.save_profile()
+        subprocess.call(["mangos-appearance", self.mode])
+        was_beta = run([UPDATER, "status"])[1].find("channel=beta") >= 0
+        if self.beta != was_beta:
+            subprocess.call(["pkexec", UPDATER, "channel", "beta" if self.beta else "stable"])
+        os.makedirs(CFG, exist_ok=True)
+        open(os.path.join(CFG, "welcome-done"), "w").close()
+        if getattr(self, "lang_changed", False):
+            if subprocess.call(["pkexec", "/usr/lib/mangos/set-locale", self.lang, str(os.getuid())]) == 0:
+                subprocess.Popen(["xfce4-session-logout", "--logout", "--fast"])
+        Gtk.main_quit()
+
+
+def main():
+    if os.path.exists(os.path.join(CFG, "welcome-done")) and "--again" not in sys.argv:
+        return 0
+    load_css()
+    p = Gtk.CssProvider(); p.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Assistant().show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

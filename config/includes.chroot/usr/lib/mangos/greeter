@@ -1,0 +1,396 @@
+#!/usr/bin/python3
+"""MangOS login and lock screen (a LightDM greeter), laid out like the Mac's:
+the user's wallpaper blurred, the date and a large clock at the top, the
+picture, name and password field near the bottom, Sleep / Restart / Shut Down
+under them at login. light-locker shows the same screen to unlock (LightDM's
+lock hint): then only the locked user, and no power buttons.
+
+Started by /usr/lib/mangos/greeter-start, which falls back to
+lightdm-gtk-greeter if this one cannot start.
+
+   greeter --preview [--lock] [--users "Name:login,..."]   (screenshots, no LightDM)
+"""
+import os, pwd, sys
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo
+import cairo
+from mangos import LOGIN_DIR, blurred, tr
+
+PREVIEW = "--preview" in sys.argv
+if not PREVIEW:
+    gi.require_version("LightDM", "1")
+    from gi.repository import LightDM
+
+DEFAULT_BG = "/usr/share/backgrounds/mangos/mangos-dark.png"
+COLORS = ["#FF9F0A", "#0A84FF", "#30D158", "#BF5AF2", "#FF453A", "#5E5CE6"]
+
+CSS = b"""
+window { background: #1d1d1f; }
+.gr-date { font-family: Inter; font-size: 22px; font-weight: 600; color: rgba(255,255,255,.88);
+           text-shadow: 0 1px 6px rgba(0,0,0,.35); }
+.gr-time { font-family: Inter; font-size: 112px; font-weight: 700; color: rgba(255,255,255,.90);
+           text-shadow: 0 2px 16px rgba(0,0,0,.30); }
+.gr-name { font-family: Inter; font-size: 16px; font-weight: 700; color: white; text-shadow: 0 1px 6px rgba(0,0,0,.5); }
+.gr-hint { font-size: 12px; color: rgba(255,255,255,.80); text-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.gr-pass { border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.22);
+           color: white; caret-color: white; padding: 4px 14px; min-height: 26px; box-shadow: none; font-size: 13px; }
+.gr-pass:focus { border-color: rgba(255,255,255,.6); }
+.gr-pass image { color: rgba(255,255,255,.85); }
+.gr-user { background: none; border: none; box-shadow: none; padding: 6px; border-radius: 16px; }
+.gr-user:hover { background: rgba(255,255,255,.12); }
+.gr-power { background: none; border: none; box-shadow: none; padding: 4px 10px; color: white; }
+.gr-power-icon { background: rgba(255,255,255,.22); border-radius: 999px; padding: 9px; color: white; }
+.gr-power:hover .gr-power-icon { background: rgba(255,255,255,.34); }
+.gr-power label { font-size: 12px; color: rgba(255,255,255,.9); text-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.gr-status { font-size: 13px; font-weight: 600; color: white; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.gr-back { background: none; border: none; box-shadow: none; color: rgba(255,255,255,.85); font-size: 12px; }
+"""
+
+
+def hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def round_pix(pix, size):
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(surf)
+    cr.arc(size / 2, size / 2, size / 2, 0, 6.2832); cr.clip()
+    if pix is not None:
+        w, h = pix.get_width(), pix.get_height(); side = min(w, h)
+        pix = pix.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side).scale_simple(
+            size, size, GdkPixbuf.InterpType.HYPER)
+        Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0); cr.paint()
+    return Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
+
+
+def initials(name, size, seed=0):
+    letters = "".join(w[0] for w in name.split()[:2]).upper() or "?"
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(surf)
+    cr.arc(size / 2, size / 2, size / 2, 0, 6.2832); cr.clip()
+    r, g, b = hex_rgb(COLORS[seed % len(COLORS)])
+    grad = cairo.LinearGradient(0, 0, 0, size)
+    grad.add_color_stop_rgb(0, min(1, r + .12), min(1, g + .12), min(1, b + .12))
+    grad.add_color_stop_rgb(1, r * .85, g * .85, b * .85)
+    cr.set_source(grad); cr.paint()
+    lay = PangoCairo.create_layout(cr)
+    lay.set_font_description(Pango.FontDescription("Inter Semi-Bold %d" % int(size * .34)))
+    lay.set_text(letters, -1)
+    _ink, log = lay.get_pixel_extents()
+    cr.set_source_rgb(1, 1, 1)
+    cr.move_to((size - log.width) / 2 - log.x, (size - log.height) / 2 - log.y)
+    PangoCairo.show_layout(cr, lay)
+    return Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
+
+
+def dbg(*a):
+    """Steps of the LightDM conversation, without secrets (goes to the greeter log)."""
+    print("mangos-greeter:", *a, file=sys.stderr, flush=True)
+
+
+class FakeUser:
+    """Preview mode: stands in for LightDM.User."""
+    def __init__(self, display, login):
+        self.d, self.l = display, login
+    def get_display_name(self): return self.d
+    def get_name(self): return self.l
+    def get_image(self): return ""
+    def get_background(self): return ""
+    def get_logged_in(self): return False
+
+
+def user_avatar(user, size, seed):
+    path = user.get_image() or ""
+    if path and os.path.isfile(path):
+        try:
+            return round_pix(GdkPixbuf.Pixbuf.new_from_file(path), size)
+        except Exception:
+            pass
+    return initials(user.get_display_name() or user.get_name(), size, seed)
+
+
+def user_background(user):
+    """The picture this user's session left in LOGIN_DIR, if it is really theirs."""
+    if user is None:
+        return None
+    path = os.path.join(LOGIN_DIR, user.get_name() + ".jpg")
+    try:
+        st = os.stat(path)
+        if st.st_uid == pwd.getpwnam(user.get_name()).pw_uid and st.st_size < 4 * 1024 * 1024:
+            return path
+    except (OSError, KeyError):
+        pass
+    return None
+
+
+class Greeter(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_decorated(False)
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        self.W, self.H = geo.width, geo.height
+        self.move(geo.x, geo.y); self.set_default_size(self.W, self.H)
+        self.bg_path = None
+
+        self.greeter = None
+        self.lock = "--lock" in sys.argv
+        if PREVIEW:
+            spec = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--users=")), "Anna Rossi:anna")
+            self.users = [FakeUser(*u.split(":")) for u in spec.split(",") if ":" in u]
+            self.select_hint = self.users[0].get_name() if (self.lock or len(self.users) == 1) else None
+        else:
+            self.greeter = LightDM.Greeter()
+            self.greeter.connect("show-prompt", self.on_prompt)
+            self.greeter.connect("show-message", self.on_message)
+            self.greeter.connect("authentication-complete", self.on_auth_done)
+            self.greeter.connect_to_daemon_sync()
+            self.lock = self.greeter.get_lock_hint()
+            self.users = list(LightDM.UserList.get_instance().get_users())
+            self.select_hint = self.greeter.get_select_user_hint() or None
+            if not self.select_hint and len(self.users) == 1:
+                self.select_hint = self.users[0].get_name()
+        self.user = None
+
+        ov = Gtk.Overlay(); self.add(ov)
+        self.bg = Gtk.Image(); ov.add(self.bg)
+        # top: date + time
+        top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.START,
+                      margin_top=int(self.H * .07))
+        self.date = Gtk.Label(); self.date.get_style_context().add_class("gr-date")
+        self.time = Gtk.Label(); self.time.get_style_context().add_class("gr-time")
+        top.pack_start(self.date, False, False, 0); top.pack_start(self.time, False, False, 0)
+        ov.add_overlay(top)
+        # top right: keyboard layout + battery
+        self.status = Gtk.Label(halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=10, margin_end=16)
+        self.status.get_style_context().add_class("gr-status"); ov.add_overlay(self.status)
+        # bottom: users / password
+        self.bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER,
+                              valign=Gtk.Align.END, margin_bottom=int(self.H * .07))
+        ov.add_overlay(self.bottom)
+        self.connect("key-press-event", self.on_key)
+        self.tick(); GLib.timeout_add_seconds(1, self.tick)
+        GLib.timeout_add_seconds(30, self.update_status); self.update_status()
+        hint = next((u for u in self.users if u.get_name() == self.select_hint), None)
+        if hint:
+            self.pick(None, hint)
+        elif self.users:
+            self.show_users()
+        else:
+            self.pick(None, None)
+
+    # ---- look
+    def set_bg(self, user):
+        path = user_background(user) or DEFAULT_BG
+        if path == self.bg_path:
+            return
+        self.bg_path = path
+        try:
+            pix = blurred(GdkPixbuf.Pixbuf.new_from_file(path), self.W, self.H, amount=36 if path == DEFAULT_BG else 8)
+            dark = pix.copy()
+            black = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, self.W, self.H); black.fill(0x000000ff)
+            black.composite(dark, 0, 0, self.W, self.H, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 40)
+            self.bg.set_from_pixbuf(dark)
+        except Exception as e:
+            print("mangos-greeter: background:", e, file=sys.stderr)
+
+    def tick(self):
+        now = GLib.DateTime.new_now_local()
+        twelve = os.environ.get("LANG", "").startswith("en_US")
+        self.time.set_text(now.format("%-I:%M" if twelve else "%H:%M"))
+        d = now.format("%A %-d %B")
+        self.date.set_text(d[:1].upper() + d[1:] if not os.environ.get("LANG", "").startswith("it") else d)
+        return True
+
+    def update_status(self):
+        parts = []
+        try:
+            for line in open("/etc/default/keyboard"):
+                if line.startswith("XKBLAYOUT="):
+                    parts.append(line.split("=", 1)[1].strip().strip('"').split(",")[0].upper())
+        except OSError:
+            pass
+        try:
+            for b in sorted(os.listdir("/sys/class/power_supply")):
+                base = "/sys/class/power_supply/" + b
+                if open(base + "/type").read().strip() == "Battery":
+                    cap = open(base + "/capacity").read().strip()
+                    st = open(base + "/status").read().strip()
+                    parts.append(("⚡ " if st in ("Charging", "Full") else "") + cap + "%")
+                    break
+        except OSError:
+            pass
+        self.status.set_text("     ".join(parts))
+        return True
+
+    def clear_bottom(self):
+        for c in self.bottom.get_children():
+            c.destroy()
+
+    # ---- many users: pick one
+    def show_users(self):
+        self.user = None
+        if self.greeter and self.greeter.get_in_authentication():
+            self.greeter.cancel_authentication()
+        self.set_bg(None)
+        self.clear_bottom()
+        row = Gtk.Box(spacing=26, halign=Gtk.Align.CENTER)
+        for i, u in enumerate(self.users):
+            b = Gtk.Button(); b.get_style_context().add_class("gr-user")
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            v.pack_start(Gtk.Image.new_from_pixbuf(user_avatar(u, 84, i)), False, False, 0)
+            n = Gtk.Label(label=u.get_display_name() or u.get_name()); n.get_style_context().add_class("gr-name")
+            v.pack_start(n, False, False, 0); b.add(v)
+            b.connect("clicked", self.pick, u); row.pack_start(b, False, False, 0)
+        self.bottom.pack_start(row, False, False, 0)
+        self.add_power()
+        self.bottom.show_all()
+
+    # ---- one user: password
+    def pick(self, _b, user):
+        self.user = user
+        self.set_bg(user)
+        self.clear_bottom()
+        seed = self.users.index(user) if user in self.users else 0
+        if user is not None:
+            self.bottom.pack_start(Gtk.Image.new_from_pixbuf(user_avatar(user, 96, seed)), False, False, 0)
+            n = Gtk.Label(label=user.get_display_name() or user.get_name()); n.get_style_context().add_class("gr-name")
+            self.bottom.pack_start(n, False, False, 0)
+            self.login = None
+        else:
+            self.login = Gtk.Entry(placeholder_text=tr("Name", "Nome"), width_chars=22, halign=Gtk.Align.CENTER)
+            self.login.get_style_context().add_class("gr-pass"); self.login.set_alignment(.5)
+            self.login.connect("activate", lambda *_: self.entry.grab_focus())
+            self.bottom.pack_start(self.login, False, False, 0)
+        self.shaker = Gtk.Box(halign=Gtk.Align.CENTER)
+        self.entry = Gtk.Entry(visibility=False, width_chars=22)
+        self.entry.get_style_context().add_class("gr-pass")
+        self.entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "go-next-symbolic")
+        self.entry.connect("icon-press", lambda *_: self.submit())
+        self.entry.connect("activate", lambda *_: self.submit())
+        self.shaker.pack_start(self.entry, False, False, 0)
+        self.bottom.pack_start(self.shaker, False, False, 2)
+        self.hint = Gtk.Label(label=tr("Enter Password", "Inserisci la password"))
+        self.hint.get_style_context().add_class("gr-hint")
+        self.bottom.pack_start(self.hint, False, False, 0)
+        if len(self.users) > 1 and not self.lock:
+            back = Gtk.Button(label=tr("Cancel", "Annulla"), halign=Gtk.Align.CENTER)
+            back.get_style_context().add_class("gr-back"); back.connect("clicked", lambda *_: self.show_users())
+            self.bottom.pack_start(back, False, False, 0)
+        if not self.lock:
+            self.add_power()
+        self.bottom.show_all()
+        (self.login or self.entry).grab_focus()
+        self.pending = None
+        if self.greeter and user is not None:
+            dbg("authenticate", user.get_name())
+            self.greeter.authenticate(user.get_name())
+
+    def add_power(self):
+        if PREVIEW:
+            can = (True, True, True)
+        else:
+            can = (LightDM.get_can_suspend(), LightDM.get_can_restart(), LightDM.get_can_shutdown())
+        row = Gtk.Box(spacing=22, halign=Gtk.Align.CENTER, margin_top=26)
+        for ok, icon, label, fn in ((can[0], "system-suspend-symbolic", tr("Sleep", "Stop"), "suspend"),
+                                    (can[1], "system-reboot-symbolic", tr("Restart", "Riavvia"), "restart"),
+                                    (can[2], "system-shutdown-symbolic", tr("Shut Down", "Spegni"), "shutdown")):
+            if not ok:
+                continue
+            b = Gtk.Button(); b.get_style_context().add_class("gr-power")
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            im = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR)
+            im.get_style_context().add_class("gr-power-icon")
+            v.pack_start(im, False, False, 0); v.pack_start(Gtk.Label(label=label), False, False, 0)
+            b.add(v); b.connect("clicked", self.power, fn); row.pack_start(b, False, False, 0)
+        self.bottom.pack_start(row, False, False, 0)
+
+    def power(self, _b, fn):
+        if PREVIEW:
+            print("power:", fn); return
+        try:
+            getattr(LightDM, fn)()
+        except Exception as e:
+            self.hint.set_text(str(e))
+
+    # ---- LightDM conversation
+    def submit(self):
+        if self.greeter is None:
+            self.shake(); return
+        if self.user is None:
+            name = self.login.get_text().strip() if self.login else ""
+            if not name:
+                return
+            self.pending = self.entry.get_text()
+            self.greeter.authenticate(name)
+            return
+        if self.greeter.get_in_authentication():
+            dbg("respond (%d characters)" % len(self.entry.get_text()))
+            self.greeter.respond(self.entry.get_text())
+        else:
+            self.pending = self.entry.get_text()
+            self.greeter.authenticate(self.user.get_name())
+        self.entry.set_sensitive(False)
+
+    def on_prompt(self, _g, text, ptype):
+        dbg("prompt", repr(text), ptype)
+        if ptype == LightDM.PromptType.SECRET and self.pending is not None:
+            pw, self.pending = self.pending, None
+            self.greeter.respond(pw)
+        elif ptype == LightDM.PromptType.QUESTION and self.user is None and self.login:
+            self.greeter.respond(self.login.get_text().strip())
+
+    def on_message(self, _g, text, mtype):
+        self.hint.set_text(text)
+
+    def on_auth_done(self, _g):
+        dbg("authentication complete, ok =", self.greeter.get_is_authenticated())
+        if self.greeter.get_is_authenticated():
+            session = self.greeter.get_default_session_hint() or "xfce"
+            try:
+                self.greeter.start_session_sync(session)
+            except Exception:
+                self.greeter.start_session_sync(None)
+            return
+        self.entry.set_sensitive(True); self.entry.set_text(""); self.entry.grab_focus()
+        self.hint.set_text(tr("Wrong password. Try again.", "Password errata. Riprova."))
+        self.shake()
+        name = self.user.get_name() if self.user else None
+        if name:
+            self.greeter.authenticate(name)
+
+    def shake(self):
+        if PREVIEW:
+            self.hint.set_text(tr("Wrong password. Try again.", "Password errata. Riprova."))
+        offs = [14, -14, 10, -10, 6, -6, 2, 0]
+
+        def step():
+            if not offs:
+                return False
+            o = offs.pop(0)
+            self.shaker.set_margin_start(max(0, o) * 2); self.shaker.set_margin_end(max(0, -o) * 2)
+            return True
+        GLib.timeout_add(45, step)
+
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape and len(self.users) > 1 and not self.lock and self.user is not None:
+            self.show_users(); return True
+        return False
+
+
+def main():
+    p = Gtk.CssProvider(); p.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    w = Greeter()
+    w.show_all()
+    w.present()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

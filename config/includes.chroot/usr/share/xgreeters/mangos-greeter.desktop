@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=MangOS Login
+Comment=Mac-style login and lock screen
+Exec=/usr/lib/mangos/greeter-start
+Type=Application

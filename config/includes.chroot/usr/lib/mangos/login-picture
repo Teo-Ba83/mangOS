@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+"""Leave a small blurred copy of this user's wallpaper for the login and lock
+screen: /var/lib/mangos/login/<user>.jpg (the login screen runs as "lightdm"
+and cannot open home folders). Run at login and after a look change.
+   login-picture [WALLPAPER]"""
+import os, pwd, sys, tempfile
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+from mangos import LOGIN_DIR, blurred, wallpaper_path
+
+def main():
+    src = sys.argv[1] if len(sys.argv) > 1 else wallpaper_path()
+    if not os.path.isdir(LOGIN_DIR) or not os.access(LOGIN_DIR, os.W_OK):
+        return 0
+    try:
+        pix = GdkPixbuf.Pixbuf.new_from_file(src)
+    except Exception as e:
+        print("login-picture:", e, file=sys.stderr); return 1
+    out = blurred(pix, 960, 600)
+    user = pwd.getpwuid(os.getuid()).pw_name
+    dst = os.path.join(LOGIN_DIR, user + ".jpg")
+    fd, tmp = tempfile.mkstemp(dir=LOGIN_DIR, prefix="." + user + "-")
+    os.close(fd)
+    try:
+        out.savev(tmp, "jpeg", ["quality"], ["85"])
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -50,3 +50,6 @@ for p in $props; do
   xfconf-query -c xfce4-desktop -p "$p" -n -t string -s "$img"
   xfconf-query -c xfce4-desktop -p "${p%last-image}image-style" -n -t int -s 5
 done
+
+# Same picture, blurred, on the login and lock screen
+(nice /usr/lib/mangos/login-picture "$img" >/dev/null 2>&1 &) || true

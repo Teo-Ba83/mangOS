@@ -65,3 +65,53 @@ def mac_keys(accel):
     if mods & {"primary", "control", "ctrl"}:
         out += "⌘"
     return out + name
+
+# Languages offered by Settings > Language, the Setup Assistant and the login screen.
+LANGS = [("en_US.UTF-8", "English (US)"), ("en_GB.UTF-8", "English (UK)"),
+         ("it_IT.UTF-8", "Italiano"), ("de_DE.UTF-8", "Deutsch"),
+         ("fr_FR.UTF-8", "Français"), ("es_ES.UTF-8", "Español"),
+         ("pt_PT.UTF-8", "Português"), ("pt_BR.UTF-8", "Português (Brasil)"),
+         ("nl_NL.UTF-8", "Nederlands"), ("pl_PL.UTF-8", "Polski"),
+         ("ro_RO.UTF-8", "Română"), ("uk_UA.UTF-8", "Українська")]
+
+# Shared login pictures: each user's session leaves a small, already blurred
+# copy of its wallpaper here (<user>.jpg, owned by the user), because the login
+# screen runs as "lightdm" and cannot read home folders (mode 0700).
+LOGIN_DIR = "/var/lib/mangos/login"
+
+
+def wallpaper_path():
+    """The wallpaper of the running session (xfdesktop), or the default one."""
+    import subprocess
+    try:
+        out = subprocess.run(["xfconf-query", "-c", "xfce4-desktop", "-l", "-v"], capture_output=True,
+                             text=True, timeout=5).stdout
+        for line in out.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[0].endswith("/last-image") and os.path.isfile(parts[1].strip()):
+                return parts[1].strip()
+    except Exception:
+        pass
+    mode = read(os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+                             "mangos", "appearance"), "light")
+    return "/usr/share/backgrounds/mangos/mangos-%s.png" % ("dark" if mode == "dark" else "light")
+
+
+def blurred(pix, width, height, amount=24):
+    """A soft blur made only by scaling (cheap enough for the GMA X3100 era
+    Macs: no shaders, a few milliseconds): fill width x height like a
+    wallpaper, shrink a lot, grow back in steps."""
+    from gi.repository import GdkPixbuf
+    pw, ph = pix.get_width(), pix.get_height()
+    s = max(width / pw, height / ph)
+    cw, ch = max(1, int(pw * s)), max(1, int(ph * s))
+    pix = pix.scale_simple(cw, ch, GdkPixbuf.InterpType.BILINEAR)
+    pix = pix.new_subpixbuf((cw - width) // 2, (ch - height) // 2, width, height)
+    w, h = width, height
+    steps = []
+    while w // 2 >= max(4, width // amount) and h // 2 >= 3:
+        w, h = w // 2, h // 2
+        pix = pix.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR); steps.append((w, h))
+    for w, h in reversed(steps[:-1]):
+        pix = pix.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    return pix.scale_simple(width, height, GdkPixbuf.InterpType.BILINEAR)

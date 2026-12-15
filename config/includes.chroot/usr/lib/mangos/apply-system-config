@@ -50,6 +50,19 @@ fi
 update-alternatives --set x-session-manager /usr/bin/xfce4-session >/dev/null 2>&1 || true
 update-alternatives --set x-www-browser /usr/bin/firefox-esr >/dev/null 2>&1 || true
 update-alternatives --set x-terminal-emulator /usr/bin/xfce4-terminal.wrapper >/dev/null 2>&1 || true
+# Login and lock screen: the MangOS greeter. Registered as Debian's
+# "lightdm-greeter" choice too, because the installer (Calamares) writes
+# greeter-session=lightdm-greeter into /etc/lightdm/lightdm.conf.
+# greeter-start falls back to lightdm-gtk-greeter if it cannot start.
+if [ -f /usr/share/xgreeters/mangos-greeter.desktop ]; then
+  update-alternatives --install /usr/share/xgreeters/lightdm-greeter.desktop lightdm-greeter \
+    /usr/share/xgreeters/mangos-greeter.desktop 90 >/dev/null 2>&1 || true
+  update-alternatives --set lightdm-greeter /usr/share/xgreeters/mangos-greeter.desktop >/dev/null 2>&1 || true
+fi
+# An install that named the GTK greeter directly follows the choice above too
+[ -f /etc/lightdm/lightdm.conf ] && sed -i 's/^greeter-session=lightdm-gtk-greeter$/greeter-session=lightdm-greeter/' /etc/lightdm/lightdm.conf
+# Blurred wallpapers the sessions leave for the login screen (one file per user)
+mkdir -p /var/lib/mangos/login && chmod 1777 /var/lib/mangos/login
 update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
   /usr/share/icons/WhiteSur-cursors/index.theme 90 >/dev/null
 update-alternatives --set x-cursor-theme /usr/share/icons/WhiteSur-cursors/index.theme >/dev/null

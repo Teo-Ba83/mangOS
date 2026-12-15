@@ -1,0 +1,13 @@
+#!/bin/sh
+# LightDM greeter session for MangOS: the Mac-style login and lock screen
+# (/usr/lib/mangos/greeter). If it cannot start (missing library, Python
+# error before it talks to LightDM), the standard lightdm-gtk-greeter takes
+# over, so the login never disappears.
+export GTK_THEME=WhiteSur-Dark XCURSOR_THEME=WhiteSur-cursors
+xsetroot -cursor_name left_ptr 2>/dev/null || true
+/usr/lib/mangos/greeter "$@"
+rc=$?
+[ $rc -eq 0 ] && exit 0
+echo "mangos greeter: exit $rc, starting lightdm-gtk-greeter instead" >&2
+unset GTK_THEME
+exec lightdm-gtk-greeter
