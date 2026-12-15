@@ -274,7 +274,43 @@ def main():
                    "from gi.repository import LightDM; print('ok')"])
     check("login screen library loads", rc == 0 and "ok" in txt, txt.strip()[-160:])
 
+    login_screen()
     log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
+
+
+def login_screen():
+    """The login screen, as "switch user" shows it (the lock screen is the
+    same program): it must be the MangOS one, refuse a wrong password and
+    let the live user (password "live") back in. The host types the keys."""
+    if not os.environ.get("XDG_SEAT_PATH"):
+        log("INFO login screen: not under LightDM, skipped"); return
+    rc, txt = out(["dm-tool", "switch-to-greeter"])
+    if not check("login screen: switch user", rc == 0, txt.strip()[-160:]):
+        return
+    end, ours, other = time.time() + 120, False, False
+    while time.time() < end and not ours:
+        ours = out(["pgrep", "-f", "python3 /usr/lib/mangos/greeter"])[0] == 0
+        other = out(["pgrep", "-x", "lightdm-gtk-gre"])[0] == 0
+        if other:
+            break
+        time.sleep(2)
+    check("login screen: the MangOS one starts", ours, "the GTK fallback started" if other else "")
+    time.sleep(15)         # first drawing (software rendering in the VM)
+    shot("20-login-screen")
+    log("TYPE wrongpass"); log("KEY ret")
+    time.sleep(8)
+    shot("21-login-wrong-password")
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    rc, act = out(["loginctl", "show-session", sid, "-p", "Active", "--value"])
+    check("login screen: a wrong password is refused", act.strip() == "no", "session active: " + act.strip())
+    log("TYPE live"); log("KEY ret")
+    end, back = time.time() + 60, False
+    while time.time() < end and not back:
+        time.sleep(3)
+        back = out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip() == "yes"
+    check("login screen: the right password unlocks the desktop again", back)
+    time.sleep(5)
+    shot("22-back-to-desktop")
 
 
 if __name__ == "__main__":

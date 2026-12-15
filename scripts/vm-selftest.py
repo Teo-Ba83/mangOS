@@ -120,6 +120,13 @@ def main():
                                 format="png")
                     if "error" in r:
                         print("  screendump failed:", r["error"], flush=True)
+                elif msg.startswith("TYPE "):     # the guest asks us to type (login screen)
+                    for ch in msg[5:].strip():
+                        if ch.isalnum() and ch.isascii():
+                            qmp.cmd("send-key", keys=[{"type": "qcode", "data": ch.lower()}])
+                            time.sleep(0.15)
+                elif msg.startswith("KEY "):
+                    qmp.cmd("send-key", keys=[{"type": "qcode", "data": msg[4:].strip()}])
                 elif msg.startswith(("PASS ", "FAIL ")):
                     results.append(msg)
                 elif msg.startswith("DONE"):

@@ -12,7 +12,7 @@ echo "MANGOS-SELFTEST BOOTED" > $out
     pid=$(pgrep -o -x xfce4-session || true)
     if [ -n "$pid" ] && [ "$(stat -c %U /proc/$pid 2>/dev/null)" != root ]; then
       user=$(stat -c %U /proc/$pid)
-      env=$(tr '\0' '\n' < /proc/$pid/environ | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|LANG|LANGUAGE|HOME|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=')
+      env=$(tr '\0' '\n' < /proc/$pid/environ | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|LANG|LANGUAGE|HOME|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_SEAT|XDG_SEAT_PATH|XDG_SESSION_ID|XDG_SESSION_PATH|XDG_VTNR)=')
       echo "MANGOS-SELFTEST INFO session of $user found (xfce4-session $pid)" > $out
       sleep 20   # let the autostart programs come up
       # shellcheck disable=SC2086
