@@ -320,17 +320,21 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   connected, with a window (Settings: Ctrl+, or System Settings > Removable
   Drives). Eject with the button in the sidebar or Ctrl+E. A phone must be
   unlocked and set to "File transfer" for its files to appear.
-- Eject (`mangos/drives.py`, since build 79): a USB stick is ejected; an
-  external disk the system does not call removable is stopped (unmounted and
-  powered off) so it leaves the sidebar, instead of staying there unmounted
-  (before, that looked like "nothing happens"). Data from a copy that just
-  finished is written first, which can take a while on a slow stick: the
-  eject button turns into a spinner at once, the status bar counts down what
-  is left, and after 2 seconds a notification says not to unplug it yet, then
-  that it can be unplugged. Windows showing the drive go to the home folder
-  first, so Finder does not keep it busy. `mangos-finder --eject PATH` does
-  the same from a terminal (used by the VM test, which plugs in a virtual
-  USB stick and disk on every build).
+- Eject (`mangos/drives.py`, since build 79), as on the Mac: the drive leaves
+  the sidebar and the desktop and can be unplugged. Finder unmounts every
+  partition of the drive (data from a copy that just finished is written
+  first: the eject button turns into a spinner, the status bar counts down
+  what is left, after 2 seconds a notification says not to unplug it yet),
+  then powers the drive off in the background (UDisks2 PowerOff; Eject for
+  a CD). Before, GIO's eject waited for the stick to answer "eject", which
+  many USB sticks never do: the stick stayed in the sidebar and on the
+  desktop and it looked as if nothing happened (reproduced in the VM test
+  with a virtual USB stick: unmounted after 3 s, still listed 96 s later).
+  A stick that is still connected after Eject stays hidden in the sidebar
+  until it is unplugged or opened again. Windows showing the drive go to
+  the home folder first, so Finder does not keep it busy.
+  `mangos-finder --eject PATH` does the same from a terminal; the VM test
+  plugs in a virtual USB stick and an external disk on every build.
 - Network: computers sharing files (Windows, Mac, NAS) appear under Network
   when they announce themselves (Avahi, Windows network browsing; recent
   Windows versions often do not, wsdd is not in Debian 13); otherwise use

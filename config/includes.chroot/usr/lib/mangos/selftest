@@ -425,7 +425,7 @@ def usb_drives():
         return
     win = wait_for(lambda w: "MANGOSTICK" in (w.get_name() or ""), 30)
     check("USB stick: Finder opens it", win is not None)
-    log("INFO USB stick: Eject will %s it" % drives.how(m)[0])
+    log("INFO USB stick: Eject mode %s" % drives.how(m))
     path = m.get_root().get_path()
     data = os.urandom(48 * 1024 * 1024)       # a copy that just ended: still in memory
     with open(os.path.join(path, "copied.bin"), "wb") as f:
@@ -467,7 +467,7 @@ def usb_drives():
     m = usb_wait("BACKUPDISK", True, 90)
     if not check("external disk: mounted when plugged in", m is not None):
         return
-    log("INFO external disk: Eject will %s it" % drives.how(m)[0])
+    log("INFO external disk: Eject mode %s" % drives.how(m))
     t0 = time.time()
     out(["mangos-finder", "--eject", m.get_root().get_path()])
     check("external disk: Eject in Finder works", usb_wait("BACKUPDISK", False, 120) is not None,
