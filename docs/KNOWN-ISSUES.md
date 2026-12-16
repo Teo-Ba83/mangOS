@@ -394,8 +394,16 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
     the power manager locks before sleeping the same way; the locker also
     locks on logind's PrepareForSleep (with a delay inhibitor so the screen is
     covered before the Mac sleeps), on `loginctl lock-session`, and 5 seconds
-    after the screen blanks. light-locker's own locking is off (dconf) and it
-    stays only as the fallback.
+    after the screen blanks. light-locker's own locking is off (dconf).
+  - Since build 82, ⌥⌘L, the Mango menu and the hot corners run
+    `/usr/lib/mangos/lock` directly, and light-locker no longer starts at
+    login (a per-user autostart override written by mangos-session-setup;
+    Session and Startup can turn it back on). Before, while light-locker ran,
+    Xfce sometimes locked with it instead of the instant lock screen: about 6
+    seconds on the MacBook4,1, LightDM's screen with small password dots
+    (reported on the Mac; the VM test did not see it because the live
+    session stops light-locker; it now starts it first). The fallback when
+    the instant lock screen cannot lock is LightDM itself (`dm-tool lock`).
   - While locked it holds the keyboard and pointer (X grab) and raises its
     window every second (notifications cannot stay on top). If it cannot take
     the keyboard within 3 seconds, or is not running, `lock` uses

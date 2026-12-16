@@ -371,12 +371,15 @@ def lock_screen():
     log("INFO light-locker running: %s" % (out(["pgrep", "-x", "light-locker"])[0] == 0))
     sid = os.environ.get("XDG_SESSION_ID", "")
     act = lambda: out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
+    rc, cmd = out(["xfconf-query", "-c", "xfce4-keyboard-shortcuts", "-p", "/commands/custom/<Primary><Alt>l"])
+    check("lock screen: ⌥⌘L runs the instant lock screen", cmd.strip() == "/usr/lib/mangos/lock", cmd.strip())
     t0 = time.time()
-    out(["xflock4"], 15)
+    log("KEY ctrl-alt-l")       # ⌥⌘L (keyd turns ⌘ into Ctrl)
     locked = until(is_locked, True, 10)
     took = time.time() - t0
     check("lock screen: ⌥⌘L locks with the instant lock screen", locked)
-    check("lock screen: appears at once", locked and took < 2, "%.2f s" % took)
+    # includes up to ~2 s for the host to see the KEY line and press the keys
+    check("lock screen: appears at once", locked and took < 3.5, "%.2f s" % took)
     log("INFO lock screen appeared after %.2f s" % took)
     if not locked:
         if act() == "no":        # the slow LightDM lock screen took it: open it again

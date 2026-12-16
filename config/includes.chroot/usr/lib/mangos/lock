@@ -1,6 +1,6 @@
 #!/bin/sh
-# Lock the screen now (xfce4-session's LockCommand, so xflock4, ⌥⌘L, the Mango
-# menu, the hot corners and the power manager all come here): the instant
+# Lock the screen now: ⌥⌘L, the Mango menu and the hot corners run this; it is also
+# xfce4-session's LockCommand (xflock4, the power manager). The instant
 # MangOS lock screen, or LightDM's (light-locker) if it is not running.
 if dbus-send --session --print-reply=literal --reply-timeout=5000 \
         --dest=org.mangos.Locker /org/mangos/Locker org.mangos.Locker.Lock 2>/dev/null \

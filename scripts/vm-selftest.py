@@ -153,8 +153,8 @@ def main():
                         if ch.isalnum() and ch.isascii():
                             qmp.cmd("send-key", keys=[{"type": "qcode", "data": ch.lower()}])
                             time.sleep(0.15)
-                elif msg.startswith("KEY "):
-                    qmp.cmd("send-key", keys=[{"type": "qcode", "data": msg[4:].strip()}])
+                elif msg.startswith("KEY "):     # one key, or a combination: KEY ctrl-alt-l
+                    qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in msg[4:].strip().split("-")])
                 elif msg.startswith("PLUG "):     # plug in a USB stick / disk: PLUG <stick|hdd>
                     plug(qmp, work, msg[5:].strip())
                 elif msg.startswith("UNPLUG "):

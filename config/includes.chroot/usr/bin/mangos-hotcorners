@@ -21,7 +21,7 @@ ACTIONS = [
     ("desktop", "Desktop", "Scrivania", ["mangos-hotcorners", "--show-desktop"]),
     ("control-center", "Control Center", "Centro di controllo", ["mangos-control-center"]),
     ("spotlight", "Spotlight", "Spotlight", ["mangos-spotlight"]),
-    ("lock", "Lock Screen", "Blocca schermo", ["xflock4"]),
+    ("lock", "Lock Screen", "Blocca schermo", ["/usr/lib/mangos/lock"]),
 ]
 # The logo menu sits in the top-left corner and the Control Center icon top
 # right, so by default only the bottom corners act.

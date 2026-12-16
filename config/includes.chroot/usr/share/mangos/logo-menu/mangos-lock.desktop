@@ -2,6 +2,6 @@
 Type=Application
 Name=Lock Screen
 Name[it]=Blocca schermo
-Exec=xflock4
+Exec=/usr/lib/mangos/lock
 Icon=mangos-logo
 Terminal=false
