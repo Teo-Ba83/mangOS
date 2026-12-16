@@ -1,11 +1,18 @@
 #!/bin/sh
-# Lock the screen now: ⌥⌘L, the Mango menu and the hot corners run this; it is also
-# xfce4-session's LockCommand (xflock4, the power manager). The instant
-# MangOS lock screen, or LightDM's (light-locker) if it is not running.
-if dbus-send --session --print-reply=literal --reply-timeout=5000 \
-        --dest=org.mangos.Locker /org/mangos/Locker org.mangos.Locker.Lock 2>/dev/null \
-        | grep -q true; then
-    exit 0
-fi
-light-locker-command --lock 2>/dev/null && exit 0
-exec dm-tool lock
+# Lock the screen now: ⌥⌘L, the Mango menu and the hot corners run this; it is
+# also xfce4-session's LockCommand (xflock4, the power manager). The instant
+# MangOS lock screen (/usr/lib/mangos/locker), or LightDM's if it cannot.
+# What happened goes to ~/.cache/mangos/locker.log.
+log() {
+    mkdir -p "$HOME/.cache/mangos" 2>/dev/null
+    echo "$(date '+%Y-%m-%d %H:%M:%S') lock: $*" >> "$HOME/.cache/mangos/locker.log" 2>/dev/null
+}
+start=$(date +%s%N)
+reply=$(dbus-send --session --print-reply=literal --reply-timeout=8000 \
+        --dest=org.mangos.Locker /org/mangos/Locker org.mangos.Locker.Lock 2>&1)
+took=$(( ($(date +%s%N) - start) / 1000000 ))
+case "$reply" in
+    *true*) log "instant lock screen, answered in ${took} ms"; exit 0 ;;
+esac
+log "instant lock screen did not lock after ${took} ms ($(echo "$reply" | tr '\n' ' ' | cut -c1-120)): LightDM instead"
+exec /usr/lib/mangos/lock-fallback

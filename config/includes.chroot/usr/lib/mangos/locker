@@ -43,8 +43,22 @@ SAVER_DELAY = 5          # seconds of blank screen before locking
 LIVE = "boot=live" in open("/proc/cmdline").read().split()
 
 
+LOGFILE = os.path.expanduser("~/.cache/mangos/locker.log")
+
+
 def log(*a):
-    print("mangos-locker:", *a, file=sys.stderr, flush=True)
+    """To the session log and to ~/.cache/mangos/locker.log (kept small), so a
+    slow or failed lock can be looked at afterwards."""
+    line = " ".join(str(x) for x in a)
+    print("mangos-locker:", line, file=sys.stderr, flush=True)
+    try:
+        os.makedirs(os.path.dirname(LOGFILE), exist_ok=True)
+        if os.path.exists(LOGFILE) and os.path.getsize(LOGFILE) > 100_000:
+            os.replace(LOGFILE, LOGFILE + ".old")
+        with open(LOGFILE, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
 
 
 # ---- PAM, through ctypes (the password is checked by pam_unix's helper)
@@ -235,33 +249,51 @@ class Locker(Gtk.Window):
         self.hint.set_text(tr("Enter Password", "Inserisci la password"))
 
     # ---- lock
-    def lock(self, done=None):
+    def lock(self, done=None, why="request"):
         """Cover the screen and take the input; done(True) once it is so."""
         if self.locked:
             if done:
                 done(True)
             return
+        t0 = time.monotonic()
         self.place()
         self.refresh()
         self.show(); self.present()
         win = self.get_window()
         win.raise_()
-        tries = [0]
+        state = {"tries": 0, "seen": set(), "kbd_only": False}
+
+        def locked_now(caps):
+            self.set_locked(True)
+            self.entry.grab_focus()
+            self.ticks = [GLib.timeout_add_seconds(1, self.keep_on_top),
+                          GLib.timeout_add_seconds(30, self.face.update_status)]
+            log("locked (%s) after %.2f s, %d tries%s%s" % (
+                why, time.monotonic() - t0, state["tries"] + 1,
+                ", keyboard only" if caps == Gdk.SeatCapabilities.KEYBOARD else "",
+                (", grab refused first: " + ", ".join(sorted(state["seen"]))) if state["seen"] else ""))
+            if done:
+                done(True)
 
         def try_grab():
             seat = Gdk.Display.get_default().get_default_seat()
             st = seat.grab(win, Gdk.SeatCapabilities.ALL, False, None, None, None)
             if st == Gdk.GrabStatus.SUCCESS:
-                self.set_locked(True)
-                self.entry.grab_focus()
-                self.ticks = [GLib.timeout_add_seconds(1, self.keep_on_top),
-                              GLib.timeout_add_seconds(30, self.face.update_status)]
-                if done:
-                    done(True)
-                return False
-            tries[0] += 1
-            if tries[0] >= 30:     # 3 seconds: someone holds the keyboard
-                log("could not take the keyboard and pointer (%s)" % st)
+                locked_now(Gdk.SeatCapabilities.ALL); return False
+            state["seen"].add(st.value_nick)
+            # after 1.5 s the keyboard alone is enough: the window covers the
+            # screen, and the pointer is taken as soon as it is free (regrab)
+            if state["tries"] >= 15:
+                st2 = seat.grab(win, Gdk.SeatCapabilities.KEYBOARD, False, None, None, None)
+                if st2 == Gdk.GrabStatus.SUCCESS:
+                    locked_now(Gdk.SeatCapabilities.KEYBOARD)
+                    GLib.timeout_add(500, self.regrab_pointer)
+                    return False
+                state["seen"].add("keyboard " + st2.value_nick)
+            state["tries"] += 1
+            if state["tries"] >= 50:     # 5 seconds: someone holds the keyboard
+                log("could not take the keyboard (%s) after %.2f s: LightDM locks instead" % (
+                    ", ".join(sorted(state["seen"])), time.monotonic() - t0))
                 self.hide()
                 if done:
                     done(False)
@@ -269,6 +301,14 @@ class Locker(Gtk.Window):
             return True
         if try_grab():
             GLib.timeout_add(100, try_grab)
+
+    def regrab_pointer(self):
+        """Locked with the keyboard only: take the pointer too once it is free."""
+        if not self.locked:
+            return False
+        st = Gdk.Display.get_default().get_default_seat().grab(
+            self.get_window(), Gdk.SeatCapabilities.ALL, False, None, None, None)
+        return st != Gdk.GrabStatus.SUCCESS
 
     def regrab(self):
         if self.locked:
@@ -392,7 +432,7 @@ class Service:
 
     def on_call(self, _c, _sender, _path, _iface, method, _params, inv):
         if method == "Lock":
-            self.l.lock(lambda ok: inv.return_value(GLib.Variant("(b)", (ok,))))
+            self.l.lock(lambda ok: inv.return_value(GLib.Variant("(b)", (ok,))), "asked")
         elif method == "IsLocked":
             inv.return_value(GLib.Variant("(b)", (self.l.locked,)))
 
@@ -401,11 +441,19 @@ class Service:
             self.conn.emit_signal(None, PATH, NAME, "Changed", GLib.Variant("(b)", (on,)))
         if self.sys and self.session_path:
             try:
-                self.sys.call_sync("org.freedesktop.login1", self.session_path,
-                                   "org.freedesktop.login1.Session", "SetLockedHint",
-                                   GLib.Variant("(b)", (on,)), None, Gio.DBusCallFlags.NONE, 2000, None)
+                # not waited for: showing the lock screen must not wait for logind
+                self.sys.call("org.freedesktop.login1", self.session_path,
+                              "org.freedesktop.login1.Session", "SetLockedHint",
+                              GLib.Variant("(b)", (on,)), None, Gio.DBusCallFlags.NONE, 2000, None,
+                              lambda c, r: self.hint_done(c, r))
             except Exception as e:
                 log("SetLockedHint:", e)
+
+    def hint_done(self, conn, res):
+        try:
+            conn.call_finish(res)
+        except GLib.Error as e:
+            log("SetLockedHint:", e.message)
 
     # ---- sleep: lock first, then let the computer sleep
     def take_inhibitor(self):
@@ -431,14 +479,14 @@ class Service:
             return
         if params.unpack()[0]:
             # the window must be drawn before the computer sleeps
-            self.l.lock(lambda ok: GLib.timeout_add(400, self.release_inhibitor))
+            self.l.lock(lambda ok: GLib.timeout_add(400, self.release_inhibitor), "sleep")
             GLib.timeout_add_seconds(4, self.release_inhibitor)   # never hold sleep longer
         else:
             self.take_inhibitor()
 
     def on_session(self, _c, _s, _p, _i, sig, _params):
         if sig == "Lock":
-            self.l.lock()
+            self.l.lock(why="logind")
         elif sig == "Unlock" and self.l.locked:
             self.l.unlock()
 
@@ -449,7 +497,7 @@ class Service:
             self.blank_since = self.blank_since or time.monotonic()
             if time.monotonic() - self.blank_since >= SAVER_DELAY:
                 self.blank_since = None
-                self.l.lock(lambda ok: ok or os.system("light-locker-command --lock >/dev/null 2>&1 &"))
+                self.l.lock(lambda ok: ok or os.system("/usr/lib/mangos/lock-fallback >/dev/null 2>&1 &"), "screen blank")
         else:
             self.blank_since = None
         return True

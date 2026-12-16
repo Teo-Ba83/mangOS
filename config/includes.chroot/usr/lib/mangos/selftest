@@ -381,6 +381,13 @@ def lock_screen():
     # includes up to ~2 s for the host to see the KEY line and press the keys
     check("lock screen: appears at once", locked and took < 3.5, "%.2f s" % took)
     log("INFO lock screen appeared after %.2f s" % took)
+    try:
+        tail = open(os.path.expanduser("~/.cache/mangos/locker.log")).read().splitlines()[-3:]
+    except OSError:
+        tail = []
+    for line in tail:
+        log("INFO locker.log: " + line)
+    check("lock screen: writes its log", any("locked (asked)" in l for l in tail))
     if not locked:
         if act() == "no":        # the slow LightDM lock screen took it: open it again
             log("INFO the LightDM lock screen locked instead"); time.sleep(15)

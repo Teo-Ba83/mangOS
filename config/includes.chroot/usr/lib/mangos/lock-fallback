@@ -1,0 +1,5 @@
+#!/bin/sh
+# Lock with LightDM's screen when the instant MangOS lock screen cannot:
+# light-locker if it runs, otherwise LightDM directly.
+light-locker-command --lock 2>/dev/null && exit 0
+exec dm-tool lock
