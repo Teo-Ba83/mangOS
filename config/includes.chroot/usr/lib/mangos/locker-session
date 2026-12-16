@@ -1,0 +1,28 @@
+#!/bin/sh
+# Starts the instant lock screen (/usr/lib/mangos/locker) with the desktop
+# session and watches it. If it ever ends while the screen is locked (crash,
+# killed), the session is locked at once with light-locker (LightDM's login
+# screen), so it is never left open; then it is started again. After 5 quick
+# failures in a row it gives up: locking then goes to light-locker
+# (/usr/lib/mangos/lock falls back to it).
+state="${XDG_RUNTIME_DIR:-/tmp}/mangos-locked"
+rm -f "$state"
+fails=0
+while :; do
+    start=$(date +%s)
+    /usr/lib/mangos/locker
+    rc=$?
+    if [ -e "$state" ]; then
+        rm -f "$state"
+        logger -t mangos-locker "lock screen ended while locked (exit $rc): locking with light-locker"
+        light-locker-command --lock || dm-tool lock
+    fi
+    [ "$rc" -eq 0 ] && exit 0            # another one runs, or the session ended
+    if [ $(( $(date +%s) - start )) -lt 30 ]; then
+        fails=$((fails + 1))
+        [ "$fails" -ge 5 ] && { logger -t mangos-locker "giving up after $fails failures"; exit 1; }
+    else
+        fails=0
+    fi
+    sleep 1
+done

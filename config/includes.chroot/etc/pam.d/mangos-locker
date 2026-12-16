@@ -1,0 +1,2 @@
+# MangOS lock screen (/usr/lib/mangos/locker): the user's own password
+@include common-auth

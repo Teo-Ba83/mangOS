@@ -2,7 +2,8 @@
 """MangOS login and lock screen (a LightDM greeter), laid out like the Mac's:
 the user's wallpaper blurred, the date and a large clock at the top, the
 picture, name and password field near the bottom, Sleep / Restart / Shut Down
-under them at login. light-locker shows the same screen to unlock (LightDM's
+under them at login. If the instant lock screen (/usr/lib/mangos/locker) is not
+running, light-locker shows this screen to unlock (LightDM's
 lock hint): then only the locked user, and no power buttons.
 
 Started by /usr/lib/mangos/greeter-start, which falls back to
@@ -10,81 +11,18 @@ lightdm-gtk-greeter if this one cannot start.
 
    greeter --preview [--lock] [--users "Name:login,..."]   (screenshots, no LightDM)
 """
-import os, pwd, sys
+import sys
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-gi.require_version("GdkPixbuf", "2.0")
-gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo
-import cairo
-from mangos import LOGIN_DIR, blurred, tr
+from gi.repository import Gdk, GLib, Gtk
+from mangos import tr
+from mangos.lockui import Face, avatar, install_css, login_picture, shake
 
 PREVIEW = "--preview" in sys.argv
 if not PREVIEW:
     gi.require_version("LightDM", "1")
     from gi.repository import LightDM
-
-DEFAULT_BG = "/usr/share/backgrounds/mangos/mangos-dark.png"
-COLORS = ["#FF9F0A", "#0A84FF", "#30D158", "#BF5AF2", "#FF453A", "#5E5CE6"]
-
-CSS = b"""
-window { background: #1d1d1f; }
-.gr-date { font-family: Inter; font-size: 22px; font-weight: 600; color: rgba(255,255,255,.88);
-           text-shadow: 0 1px 6px rgba(0,0,0,.35); }
-.gr-time { font-family: Inter; font-size: 112px; font-weight: 700; color: rgba(255,255,255,.90);
-           text-shadow: 0 2px 16px rgba(0,0,0,.30); }
-.gr-name { font-family: Inter; font-size: 16px; font-weight: 700; color: white; text-shadow: 0 1px 6px rgba(0,0,0,.5); }
-.gr-hint { font-size: 12px; color: rgba(255,255,255,.80); text-shadow: 0 1px 4px rgba(0,0,0,.5); }
-.gr-pass { border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.22);
-           color: white; caret-color: white; padding: 4px 14px; min-height: 26px; box-shadow: none; font-size: 13px; }
-.gr-pass:focus { border-color: rgba(255,255,255,.6); }
-.gr-pass image { color: rgba(255,255,255,.85); }
-.gr-user { background: none; border: none; box-shadow: none; padding: 6px; border-radius: 16px; }
-.gr-user:hover { background: rgba(255,255,255,.12); }
-.gr-power { background: none; border: none; box-shadow: none; padding: 4px 10px; color: white; }
-.gr-power-icon { background: rgba(255,255,255,.22); border-radius: 999px; padding: 9px; color: white; }
-.gr-power:hover .gr-power-icon { background: rgba(255,255,255,.34); }
-.gr-power label { font-size: 12px; color: rgba(255,255,255,.9); text-shadow: 0 1px 4px rgba(0,0,0,.5); }
-.gr-status { font-size: 13px; font-weight: 600; color: white; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
-.gr-back { background: none; border: none; box-shadow: none; color: rgba(255,255,255,.85); font-size: 12px; }
-"""
-
-
-def hex_rgb(h):
-    return tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
-
-
-def round_pix(pix, size):
-    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
-    cr = cairo.Context(surf)
-    cr.arc(size / 2, size / 2, size / 2, 0, 6.2832); cr.clip()
-    if pix is not None:
-        w, h = pix.get_width(), pix.get_height(); side = min(w, h)
-        pix = pix.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side).scale_simple(
-            size, size, GdkPixbuf.InterpType.HYPER)
-        Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0); cr.paint()
-    return Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
-
-
-def initials(name, size, seed=0):
-    letters = "".join(w[0] for w in name.split()[:2]).upper() or "?"
-    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
-    cr = cairo.Context(surf)
-    cr.arc(size / 2, size / 2, size / 2, 0, 6.2832); cr.clip()
-    r, g, b = hex_rgb(COLORS[seed % len(COLORS)])
-    grad = cairo.LinearGradient(0, 0, 0, size)
-    grad.add_color_stop_rgb(0, min(1, r + .12), min(1, g + .12), min(1, b + .12))
-    grad.add_color_stop_rgb(1, r * .85, g * .85, b * .85)
-    cr.set_source(grad); cr.paint()
-    lay = PangoCairo.create_layout(cr)
-    lay.set_font_description(Pango.FontDescription("Inter Semi-Bold %d" % int(size * .34)))
-    lay.set_text(letters, -1)
-    _ink, log = lay.get_pixel_extents()
-    cr.set_source_rgb(1, 1, 1)
-    cr.move_to((size - log.width) / 2 - log.x, (size - log.height) / 2 - log.y)
-    PangoCairo.show_layout(cr, lay)
-    return Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
 
 
 def dbg(*a):
@@ -104,27 +42,7 @@ class FakeUser:
 
 
 def user_avatar(user, size, seed):
-    path = user.get_image() or ""
-    if path and os.path.isfile(path):
-        try:
-            return round_pix(GdkPixbuf.Pixbuf.new_from_file(path), size)
-        except Exception:
-            pass
-    return initials(user.get_display_name() or user.get_name(), size, seed)
-
-
-def user_background(user):
-    """The picture this user's session left in LOGIN_DIR, if it is really theirs."""
-    if user is None:
-        return None
-    path = os.path.join(LOGIN_DIR, user.get_name() + ".jpg")
-    try:
-        st = os.stat(path)
-        if st.st_uid == pwd.getpwnam(user.get_name()).pw_uid and st.st_size < 4 * 1024 * 1024:
-            return path
-    except (OSError, KeyError):
-        pass
-    return None
+    return avatar(user.get_image() or "", user.get_display_name() or user.get_name(), size, seed)
 
 
 class Greeter(Gtk.Window):
@@ -136,8 +54,6 @@ class Greeter(Gtk.Window):
         geo = mon.get_geometry()
         self.W, self.H = geo.width, geo.height
         self.move(geo.x, geo.y); self.set_default_size(self.W, self.H)
-        self.bg_path = None
-
         self.greeter = None
         self.lock = "--lock" in sys.argv
         if PREVIEW:
@@ -157,25 +73,11 @@ class Greeter(Gtk.Window):
                 self.select_hint = self.users[0].get_name()
         self.user = None
 
-        ov = Gtk.Overlay(); self.add(ov)
-        self.bg = Gtk.Image(); ov.add(self.bg)
-        # top: date + time
-        top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.START,
-                      margin_top=int(self.H * .07))
-        self.date = Gtk.Label(); self.date.get_style_context().add_class("gr-date")
-        self.time = Gtk.Label(); self.time.get_style_context().add_class("gr-time")
-        top.pack_start(self.date, False, False, 0); top.pack_start(self.time, False, False, 0)
-        ov.add_overlay(top)
-        # top right: keyboard layout + battery
-        self.status = Gtk.Label(halign=Gtk.Align.END, valign=Gtk.Align.START, margin_top=10, margin_end=16)
-        self.status.get_style_context().add_class("gr-status"); ov.add_overlay(self.status)
-        # bottom: users / password
-        self.bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER,
-                              valign=Gtk.Align.END, margin_bottom=int(self.H * .07))
-        ov.add_overlay(self.bottom)
+        self.face = Face(self.W, self.H); self.add(self.face)
+        self.bottom = self.face.bottom
+        GLib.timeout_add_seconds(1, self.face.tick)
+        GLib.timeout_add_seconds(30, self.face.update_status)
         self.connect("key-press-event", self.on_key)
-        self.tick(); GLib.timeout_add_seconds(1, self.tick)
-        GLib.timeout_add_seconds(30, self.update_status); self.update_status()
         hint = next((u for u in self.users if u.get_name() == self.select_hint), None)
         if hint:
             self.pick(None, hint)
@@ -186,47 +88,7 @@ class Greeter(Gtk.Window):
 
     # ---- look
     def set_bg(self, user):
-        path = user_background(user) or DEFAULT_BG
-        if path == self.bg_path:
-            return
-        self.bg_path = path
-        try:
-            pix = blurred(GdkPixbuf.Pixbuf.new_from_file(path), self.W, self.H, amount=36 if path == DEFAULT_BG else 8)
-            dark = pix.copy()
-            black = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, self.W, self.H); black.fill(0x000000ff)
-            black.composite(dark, 0, 0, self.W, self.H, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 80)
-            self.bg.set_from_pixbuf(dark)
-        except Exception as e:
-            print("mangos-greeter: background:", e, file=sys.stderr)
-
-    def tick(self):
-        now = GLib.DateTime.new_now_local()
-        twelve = os.environ.get("LANG", "").startswith("en_US")
-        self.time.set_text(now.format("%-I:%M" if twelve else "%H:%M"))
-        d = now.format("%A %-d %B")
-        self.date.set_text(d[:1].upper() + d[1:] if not os.environ.get("LANG", "").startswith("it") else d)
-        return True
-
-    def update_status(self):
-        parts = []
-        try:
-            for line in open("/etc/default/keyboard"):
-                if line.startswith("XKBLAYOUT="):
-                    parts.append(line.split("=", 1)[1].strip().strip('"').split(",")[0].upper())
-        except OSError:
-            pass
-        try:
-            for b in sorted(os.listdir("/sys/class/power_supply")):
-                base = "/sys/class/power_supply/" + b
-                if open(base + "/type").read().strip() == "Battery":
-                    cap = open(base + "/capacity").read().strip()
-                    st = open(base + "/status").read().strip()
-                    parts.append(("⚡ " if st in ("Charging", "Full") else "") + cap + "%")
-                    break
-        except OSError:
-            pass
-        self.status.set_text("     ".join(parts))
-        return True
+        self.face.set_background(login_picture(user.get_name()) if user is not None else None)
 
     def clear_bottom(self):
         for c in self.bottom.get_children():
@@ -367,15 +229,7 @@ class Greeter(Gtk.Window):
     def shake(self):
         if PREVIEW:
             self.hint.set_text(tr("Wrong password. Try again.", "Password errata. Riprova."))
-        offs = [14, -14, 10, -10, 6, -6, 2, 0]
-
-        def step():
-            if not offs:
-                return False
-            o = offs.pop(0)
-            self.shaker.set_margin_start(max(0, o) * 2); self.shaker.set_margin_end(max(0, -o) * 2)
-            return True
-        GLib.timeout_add(45, step)
+        shake(self.shaker)
 
     def on_key(self, _w, ev):
         if ev.keyval == Gdk.KEY_Escape and len(self.users) > 1 and not self.lock and self.user is not None:
@@ -384,8 +238,7 @@ class Greeter(Gtk.Window):
 
 
 def main():
-    p = Gtk.CssProvider(); p.load_from_data(CSS)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    install_css()
     w = Greeter()
     w.show_all()
     w.present()

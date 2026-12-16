@@ -275,6 +275,7 @@ def main():
     check("login screen library loads", rc == 0 and "ok" in txt, txt.strip()[-160:])
 
     login_screen()
+    lock_screen()
     log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
 
 
@@ -311,6 +312,72 @@ def login_screen():
     check("login screen: the right password unlocks the desktop again", back)
     time.sleep(5)
     shot("22-back-to-desktop")
+
+
+def is_locked():
+    rc, txt = out(["dbus-send", "--session", "--print-reply=literal", "--reply-timeout=3000",
+                   "--dest=org.mangos.Locker", "/org/mangos/Locker", "org.mangos.Locker.IsLocked"], 10)
+    return None if rc != 0 else ("true" in txt)
+
+
+def until(fn, want, seconds, step=0.1):
+    end = time.time() + seconds
+    while time.time() < end:
+        if fn() == want:
+            return True
+        time.sleep(step)
+    return False
+
+
+def lock_screen():
+    """The instant lock screen (/usr/lib/mangos/locker): xflock4 (⌥⌘L, the
+    Mango menu) must cover the screen within 2 seconds, keep the keyboard for
+    itself, refuse a wrong password and open with the right one ("live").
+    If it dies while locked, LightDM's lock screen must take over."""
+    ready = until(lambda: is_locked() is not None, True, 60, 1)
+    if not check("lock screen: running in the background", ready):
+        return
+    t0 = time.time()
+    out(["xflock4"], 15)
+    locked = until(is_locked, True, 10)
+    took = time.time() - t0
+    check("lock screen: ⌥⌘L locks", locked)
+    check("lock screen: appears at once", locked and took < 2, "%.2f s" % took)
+    log("INFO lock screen appeared after %.2f s" % took)
+    if not locked:
+        return
+    rc, txt = out(["python3", "-c", "import gi; gi.require_version('Gtk','3.0'); gi.require_version('Gdk','3.0');"
+                   "from gi.repository import Gdk, Gtk\n"
+                   "w=Gtk.Window(); w.show()\n"
+                   "while Gtk.events_pending(): Gtk.main_iteration()\n"
+                   "print(Gdk.Display.get_default().get_default_seat().grab(w.get_window(),"
+                   " Gdk.SeatCapabilities.KEYBOARD, False, None, None, None).value_nick)"], 20)
+    check("lock screen: no other window gets the keyboard", "already-grabbed" in txt, txt.strip()[-120:])
+    time.sleep(4)
+    shot("23-lock-screen")
+    log("TYPE wrongpass"); log("KEY ret")
+    time.sleep(6)
+    shot("24-lock-wrong-password")
+    check("lock screen: a wrong password is refused", is_locked() is True)
+    log("TYPE live"); log("KEY ret")
+    check("lock screen: the right password unlocks", until(is_locked, False, 30, 0.5))
+    time.sleep(3)
+    shot("25-unlocked")
+    # if it dies while locked, the session is locked by LightDM at once
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    out(["/usr/lib/mangos/lock"], 15)
+    if not until(is_locked, True, 10):
+        check("lock screen: locks a second time", False); return
+    out(["pkill", "-KILL", "-u", str(os.getuid()), "-f", "python3 /usr/lib/mangos/locker$"])
+    act = lambda: out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
+    gone = until(act, "no", 60, 1)
+    check("lock screen: if it crashes, LightDM locks the session", gone, "session active: " + act())
+    if gone:
+        time.sleep(15)
+        shot("26-lock-fallback")
+        log("TYPE live"); log("KEY ret")
+        check("lock screen: the fallback opens with the password", until(act, "yes", 60, 2))
+    check("lock screen: started again after the crash", until(lambda: is_locked() is not None, True, 30, 1))
 
 
 if __name__ == "__main__":

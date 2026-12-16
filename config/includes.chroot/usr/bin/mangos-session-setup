@@ -141,6 +141,11 @@ if [ "$(xfconf-query -c xsettings -p /Net/IconThemeName 2>/dev/null)" = WhiteSur
   xfconf-query -c xsettings -p /Net/IconThemeName -s WhiteSur-light
 fi
 
+# Lock with the instant MangOS lock screen (older systems may have
+# an empty LockCommand of their own)
+[ -n "$(xfconf-query -c xfce4-session -p /general/LockCommand 2>/dev/null)" ] ||
+  xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s /usr/lib/mangos/lock
+
 if $live; then
   # Never lock or blank the screen in the live session (e.g. while installing).
   xfconf-query -c xfce4-session -p /shutdown/LockScreen -n -t bool -s false

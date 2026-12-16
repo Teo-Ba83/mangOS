@@ -368,8 +368,29 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   LightDM, LightDM shows the login again. Tested with LightDM 1.32 in test
   mode (right password, wrong password) and in the VM test (switch user, wrong
   password, right password); **not yet on the MacBook**.
-- The lock screen is the same screen (light-locker hands the unlock to
-  LightDM): only the locked user, no power buttons.
+- Locking is instant (since build 78): `/usr/lib/mangos/locker` runs in the
+  background for the whole session with its window already built, so locking
+  only shows it over the desktop, as on the Mac, instead of switching to
+  LightDM's screen (several seconds on the MacBook4,1). It looks like the
+  login screen (shared code: `mangos/lockui.py`) and checks the password with
+  PAM (`/etc/pam.d/mangos-locker`).
+  - Everything that locks goes through it: xflock4 (⌥⌘L, the Mango menu, the
+    hot corners) runs xfce4-session's `LockCommand` = `/usr/lib/mangos/lock`;
+    the power manager locks before sleeping the same way; the locker also
+    locks on logind's PrepareForSleep (with a delay inhibitor so the screen is
+    covered before the Mac sleeps), on `loginctl lock-session`, and 5 seconds
+    after the screen blanks. light-locker's own locking is off (dconf) and it
+    stays only as the fallback.
+  - While locked it holds the keyboard and pointer (X grab) and raises its
+    window every second (notifications cannot stay on top). If it cannot take
+    the keyboard within 3 seconds, or is not running, `lock` uses
+    light-locker (LightDM's screen) instead. If it dies while locked,
+    `locker-session` locks with light-locker at once and starts it again.
+  - Known limits, as with every X11 lock screen: Ctrl+Alt+F1..F6 still
+    switch to a text console (which asks for a password itself); between a
+    crash of the locker and light-locker taking over there is about a
+    second.
+  - The live session never locks by itself (sleep, blank screen); ⌥⌘L does.
 - The background is the user's wallpaper, blurred: each session leaves a small
   blurred copy in `/var/lib/mangos/login/<user>.jpg` at login and when the
   look changes (the login screen runs as "lightdm" and cannot read home
