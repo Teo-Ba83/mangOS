@@ -50,7 +50,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 from mangos import tr, load_css, mac_keys
-from mangos import fileops
+from mangos import drives, fileops
 
 CFG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "mangos", "finder.json")
 ATTRS = ("standard::name,standard::display-name,standard::type,standard::icon,standard::size,"
@@ -601,7 +601,7 @@ class Finder(Jobs, Gtk.ApplicationWindow):
                 d = v.get_drive()
                 loc.append((v.get_name(), ("volume", v),
                             "drive-removable-media-symbolic" if d and d.is_removable() else "drive-harddisk-symbolic",
-                            v if v.can_eject() else None))
+                            v if drives.how(v)[0] else None))
         loc.append((tr("Computer", "Computer"), "file:///", "computer-symbolic", None))
         loc.append((tr("Trash", "Cestino"), "trash:///", "user-trash-symbolic", None))
         self.side_section(tr("Locations", "Posizioni"), loc)
@@ -627,7 +627,10 @@ class Finder(Jobs, Gtk.ApplicationWindow):
             b.pack_start(img, False, False, 0)
             b.pack_start(Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END), True, True, 0)
             ej = rest[0] if rest else None
-            if ej is not None:                         # the eject button, like the Mac's sidebar
+            if ej is not None and name in Finder.ejecting:
+                sp = Gtk.Spinner(active=True); sp.set_tooltip_text(tr("Ejecting…", "Espulsione…"))
+                b.pack_end(sp, False, False, 2)
+            elif ej is not None:                       # the eject button, like the Mac's sidebar
                 eb = Gtk.Button(image=Gtk.Image.new_from_icon_name("media-eject-symbolic", Gtk.IconSize.MENU),
                                 relief=Gtk.ReliefStyle.NONE, can_focus=False)
                 eb.get_style_context().add_class("fd-eject")
@@ -1618,37 +1621,75 @@ class Finder(Jobs, Gtk.ApplicationWindow):
         return box
 
     # ---------------------------------------------------------- drives and network (stage 4)
-    def eject(self, obj):
-        """Eject (or unmount) a drive, a USB stick, a phone or a network share."""
-        op = Gtk.MountOperation.new(self)
-        name = obj.get_name()
+    ejecting = set()        # drives being ejected (all windows): a spinner instead of the button
 
-        def done(o, res):
+    def finder_windows(self):
+        app = self.get_application()
+        return [w for w in (app.get_windows() if app else [self]) if isinstance(w, Finder)]
+
+    def eject(self, obj):
+        """Eject a drive, a USB stick, a phone or a network share (mangos.drives).
+        While the last data is written the sidebar shows a spinner, and if that
+        takes more than 2 seconds a notification says not to unplug it yet;
+        when it is done, one says it can be unplugged."""
+        name = obj.get_name()
+        if name in Finder.ejecting:
+            return
+        # do not keep the drive busy ourselves: windows showing it go home
+        rts = drives.roots(obj)
+        for w in self.finder_windows():
+            if w.folder and any(w.folder.equal(r) or w.folder.has_prefix(r) for r in rts):
+                if w.monitor:
+                    w.monitor.cancel(); w.monitor = None
+                w.open_location(GLib.get_home_dir())
+        op = Gtk.MountOperation.new(self)
+        state = {"done": False, "told": False}
+
+        def notify(summary, body=""):
             try:
-                (o.eject_with_operation_finish if eject else o.unmount_with_operation_finish)(res)
-            except GLib.Error as e:
-                if e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.BUSY):
-                    self.message(tr(f"“{name}” cannot be ejected because it is in use.",
-                                    f"“{name}” non può essere espulso perché è in uso.") + "\n" +
-                                 tr("Close the files and apps that use it, then try again.",
-                                    "Chiudi i file e le app che lo usano, poi riprova."))
-                elif not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
-                    self.message(tr("Cannot eject: ", "Impossibile espellere: ") + e.message)
-                return
-            self.status.set_text(tr(f"“{name}” can now be removed", f"Ora puoi rimuovere “{name}”"))
-        if isinstance(obj, Gio.Mount):
-            root = obj.get_root()
-            if self.folder and (self.folder.equal(root) or self.folder.has_prefix(root)):
-                self.open_location(GLib.get_home_dir())      # do not keep the drive busy ourselves
-            if self.monitor:
-                self.monitor.cancel(); self.monitor = None
-            eject = obj.can_eject()
-        else:
-            eject = True
-        if eject:
-            obj.eject_with_operation(Gio.MountUnmountFlags.NONE, op, None, done)
-        else:
-            obj.unmount_with_operation(Gio.MountUnmountFlags.NONE, op, None, done)
+                subprocess.Popen(["notify-send", "-a", "Mango Finder", "-i", "media-eject", summary, body],
+                                 start_new_session=True)
+            except OSError:
+                pass
+
+        def still_writing():
+            if not state["done"] and not state["told"]:
+                state["told"] = True
+                notify(tr(f"Ejecting “{name}”…", f"Espulsione di “{name}”…"),
+                       tr("Finishing writing data. Do not unplug it yet.",
+                          "Sto finendo di scrivere i dati. Non scollegarlo ancora."))
+            return False
+
+        def progress(_msg, bytes_left):
+            if bytes_left and bytes_left > 0:
+                for w in self.finder_windows():
+                    w.status.set_text(tr(f"Writing to “{name}”: {GLib.format_size(bytes_left)} left…",
+                                         f"Scrittura su “{name}”: mancano {GLib.format_size(bytes_left)}…"))
+
+        def refresh():
+            for w in self.finder_windows():
+                w.fill_sidebar()
+
+        def done(ok, e):
+            state["done"] = True
+            Finder.ejecting.discard(name)
+            refresh()
+            if ok:
+                if state["told"]:
+                    notify(tr(f"“{name}” can be unplugged", f"Ora puoi scollegare “{name}”"))
+                self.status.set_text(tr(f"“{name}” can now be removed", f"Ora puoi rimuovere “{name}”"))
+            elif e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.BUSY):
+                self.message(tr(f"“{name}” cannot be ejected because it is in use.",
+                                f"“{name}” non può essere espulso perché è in uso.") + "\n" +
+                             tr("Close the files and apps that use it, then try again.",
+                                "Chiudi i file e le app che lo usano, poi riprova."))
+            elif not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
+                self.message(tr("Cannot eject: ", "Impossibile espellere: ") + e.message)
+
+        Finder.ejecting.add(name)
+        refresh()
+        GLib.timeout_add_seconds(2, still_writing)
+        drives.eject(obj, op, done, progress)
 
     def eject_selected(self):
         """Ctrl+E (Cmd+E): eject the drive shown, or the one selected."""
@@ -2463,11 +2504,14 @@ class App(Gtk.Application):
         self.add_main_option("select", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING,
                              "Open the folder of this file and select it", "FILE")
         self.add_main_option("info", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING, "Get Info of this file", "FILE")
+        self.add_main_option("eject", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING,
+                             "Eject the drive this file is on, as the sidebar's Eject button does", "FILE")
         for name, cb in (("preferences", lambda *_: self.show_prefs()),
                          ("connect", lambda *_: self.new_window(None).connect_dialog())):
             a = Gio.SimpleAction.new(name, None); a.connect("activate", cb); self.add_action(a)
         for name, cb in (("select", lambda _a, v: self.show_items([v.get_string()])),
-                         ("info", lambda _a, v: self.show_properties([v.get_string()]))):
+                         ("info", lambda _a, v: self.show_properties([v.get_string()])),
+                         ("eject", lambda _a, v: self.eject_uri(v.get_string()))):
             a = Gio.SimpleAction.new(name, GLib.VariantType.new("s")); a.connect("activate", cb); self.add_action(a)
 
     def do_handle_local_options(self, opts):
@@ -2482,7 +2526,7 @@ class App(Gtk.Application):
         for name in ("preferences", "connect"):
             if name in d:
                 self.register(None); self.activate_action(name, None); return 0
-        for name in ("select", "info"):
+        for name in ("select", "info", "eject"):
             if name in d:
                 self.register(None)
                 uri = Gio.File.new_for_commandline_arg(d[name]).get_uri()
@@ -2563,6 +2607,16 @@ class App(Gtk.Application):
         return self.ops
 
     # ------------------------------------------------ USB sticks, drives, phones
+    def eject_uri(self, uri):
+        """`mangos-finder --eject PATH`: eject the drive PATH is on, through a
+        Finder window (the one showing it, or any), as the sidebar button does."""
+        try:
+            m = Gio.File.new_for_uri(uri).find_enclosing_mount(None)
+        except GLib.Error as e:
+            print("mangos-finder: eject:", e.message, file=sys.stderr); return
+        wins = [w for w in self.get_windows() if isinstance(w, Finder)]
+        (wins[0] if wins else self.new_window(GLib.get_home_dir())).eject(m)
+
     def watch_drives(self):
         """Mount what is connected (like the Mac), and show its files."""
         self.vm = Gio.VolumeMonitor.get()

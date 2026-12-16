@@ -14,7 +14,7 @@ mangos-selftest.service copies to the serial port for the host to read.
 "SHOT <name>" asks the host for a screenshot; "DONE pass=N fail=M" ends the run.
 MANGOS_SELFTEST=1 runs it without the kernel parameter (trying it by hand).
 """
-import ctypes, os, subprocess, sys, time
+import ctypes, hashlib, os, subprocess, sys, time
 
 if "mangos.selftest" not in open("/proc/cmdline").read().split() and not os.environ.get("MANGOS_SELFTEST"):
     sys.exit(0)
@@ -41,7 +41,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Wnck", "3.0")
-from gi.repository import Gdk, Gio, Gtk, Wnck  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Wnck  # noqa: E402
 log("INFO libraries loaded")
 
 BAR_H = 26             # the MangOS top bar
@@ -276,6 +276,7 @@ def main():
 
     login_screen()
     lock_screen()
+    usb_drives()
     log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
 
 
@@ -378,6 +379,85 @@ def lock_screen():
         log("TYPE live"); log("KEY ret")
         check("lock screen: the fallback opens with the password", until(act, "yes", 60, 2))
     check("lock screen: started again after the crash", until(lambda: is_locked() is not None, True, 30, 1))
+
+
+def pump(seconds):
+    """Let GIO's volume monitor hear about drives for a while."""
+    end, ctx = time.time() + seconds, GLib.MainContext.default()
+    while time.time() < end:
+        while ctx.pending():
+            ctx.iteration(False)
+        time.sleep(0.1)
+
+
+def usb_wait(label, present, seconds, what="mount"):
+    vm = Gio.VolumeMonitor.get()
+    end = time.time() + seconds
+    while time.time() < end:
+        pump(0.5)
+        items = vm.get_mounts() if what == "mount" else vm.get_volumes()
+        found = next((m for m in items if m.get_name() == label), None)
+        if (found is not None) == present:
+            return found if present else True
+    return None
+
+
+def usb_drives():
+    """A USB stick and an external disk, plugged in by the host: mounted and
+    opened by Finder, then Finder's Eject (as the sidebar button) with data
+    still being written; they must leave the sidebar and the data must be
+    complete when plugged in again."""
+    from mangos import drives
+    log("PLUG stick")
+    m = usb_wait("MANGOSTICK", True, 90)
+    if not check("USB stick: mounted when plugged in", m is not None):
+        return
+    win = wait_for(lambda w: "MANGOSTICK" in (w.get_name() or ""), 30)
+    check("USB stick: Finder opens it", win is not None)
+    log("INFO USB stick: Eject will %s it" % drives.how(m)[0])
+    path = m.get_root().get_path()
+    data = os.urandom(48 * 1024 * 1024)       # a copy that just ended: still in memory
+    with open(os.path.join(path, "copied.bin"), "wb") as f:
+        f.write(data)
+    digest = hashlib.sha256(data).hexdigest(); del data
+    shot("27-usb-stick-in-finder")
+    t0 = time.time()
+    out(["mangos-finder", "--eject", path])
+    gone = usb_wait("MANGOSTICK", False, 240)
+    check("USB stick: Eject in Finder works", gone is not None, "%.1f s" % (time.time() - t0))
+    log("INFO USB stick ejected after %.1f s" % (time.time() - t0))
+    check("USB stick: leaves the sidebar", usb_wait("MANGOSTICK", False, 20, "volume") is not None)
+    shot("28-usb-stick-ejected")
+    log("UNPLUG stick"); pump(6)
+    log("PLUG stick")
+    m = usb_wait("MANGOSTICK", True, 90)
+    same = False
+    if m is not None:
+        try:
+            h = hashlib.sha256()
+            with open(os.path.join(m.get_root().get_path(), "copied.bin"), "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            same = h.hexdigest() == digest
+        except OSError as e:
+            log("INFO USB stick: " + str(e))
+        out(["mangos-finder", "--eject", m.get_root().get_path()])
+        usb_wait("MANGOSTICK", False, 120)
+    check("USB stick: the data written before Eject is all there", same)
+    log("UNPLUG stick"); pump(3)
+
+    log("PLUG hdd")
+    m = usb_wait("BACKUPDISK", True, 90)
+    if not check("external disk: mounted when plugged in", m is not None):
+        return
+    log("INFO external disk: Eject will %s it" % drives.how(m)[0])
+    t0 = time.time()
+    out(["mangos-finder", "--eject", m.get_root().get_path()])
+    check("external disk: Eject in Finder works", usb_wait("BACKUPDISK", False, 120) is not None,
+          "%.1f s" % (time.time() - t0))
+    check("external disk: leaves the sidebar", usb_wait("BACKUPDISK", False, 20, "volume") is not None)
+    shot("29-external-disk-ejected")
+    log("UNPLUG hdd")
 
 
 if __name__ == "__main__":

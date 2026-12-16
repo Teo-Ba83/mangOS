@@ -320,6 +320,17 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   connected, with a window (Settings: Ctrl+, or System Settings > Removable
   Drives). Eject with the button in the sidebar or Ctrl+E. A phone must be
   unlocked and set to "File transfer" for its files to appear.
+- Eject (`mangos/drives.py`, since build 79): a USB stick is ejected; an
+  external disk the system does not call removable is stopped (unmounted and
+  powered off) so it leaves the sidebar, instead of staying there unmounted
+  (before, that looked like "nothing happens"). Data from a copy that just
+  finished is written first, which can take a while on a slow stick: the
+  eject button turns into a spinner at once, the status bar counts down what
+  is left, and after 2 seconds a notification says not to unplug it yet, then
+  that it can be unplugged. Windows showing the drive go to the home folder
+  first, so Finder does not keep it busy. `mangos-finder --eject PATH` does
+  the same from a terminal (used by the VM test, which plugs in a virtual
+  USB stick and disk on every build).
 - Network: computers sharing files (Windows, Mac, NAS) appear under Network
   when they announce themselves (Avahi, Windows network browsing; recent
   Windows versions often do not, wsdd is not in Debian 13); otherwise use
