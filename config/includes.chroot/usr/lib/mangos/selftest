@@ -255,6 +255,19 @@ def main():
     shot("03-launchpad")
     key("Escape"); time.sleep(2)
     out(["pkill", "-x", "rofi"])
+    # the MangOS apps must be in the Launchpad (it shows only some categories:
+    # the Setup Assistant was missing in builds 77-80)
+    import re
+    cats = set(re.search(r'-drun-categories "([^"]+)"', open("/usr/bin/mangos-launchpad").read()).group(1).split(","))
+    missing = []
+    for app in ("mangos-setup-assistant", "mangos-finder", "mangos-settings", "mangos-store", "mangos-drop"):
+        try:
+            entry = Gio.DesktopAppInfo.new(app + ".desktop")
+        except TypeError:
+            entry = None
+        if entry is None or entry.get_nodisplay() or not cats & set((entry.get_categories() or "").split(";")):
+            missing.append(app)
+    check("Launchpad lists the MangOS apps", not missing, "missing: " + ", ".join(missing))
 
     # The Setup Assistant (shown after installing; the live session skips it)
     subprocess.Popen(["mangos-setup-assistant", "--again"], start_new_session=True)

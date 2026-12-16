@@ -6,6 +6,12 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-16 22:33
+en: Setup Assistant is now in Launchpad, to change your name, picture and look at any time.
+it: L'Assistente Configurazione ora è nel Launchpad, per cambiare quando vuoi nome, immagine e aspetto.
+en: ⌥F2 opens Spotlight instead of an error.
+it: ⌥F2 apre Spotlight invece di un errore.
+
 ## 2026-12-16 14:36
 en: Ejecting a USB stick or an external disk in Finder now shows that it is working, tells you not to unplug it while data is still being written, and external disks leave the sidebar like on a Mac.
 it: Quando espelli una chiavetta o un disco esterno nel Finder ora vedi che sta lavorando, ti avvisa di non scollegarla mentre sta ancora scrivendo i dati, e i dischi esterni spariscono dalla barra laterale come su Mac.

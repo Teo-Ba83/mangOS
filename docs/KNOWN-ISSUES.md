@@ -417,7 +417,7 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   switched to that choice on update.
 - Setup Assistant: shown once per user at the first login after installing
   (not in the live session, not to users who already saw the old welcome
-  window). Launchpad > Setup Assistant opens it again. Changing the language
+  window). Launchpad > Setup Assistant opens it again (missing from Launchpad in builds 77-80: its categories were not among those Launchpad shows; the VM test now checks that the MangOS apps are listed). Changing the language
   or the update channel asks for the password (administrator), and a new
   language is used after logging out and in, which the assistant does.
 - Profile pictures: initials, emoji (Noto Color Emoji) or a photo, saved
