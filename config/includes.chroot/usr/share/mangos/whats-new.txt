@@ -6,6 +6,10 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-16 22:59
+en: ⌥⌘L locks the screen straight away with the MangOS lock screen, without first trying the old one.
+it: ⌥⌘L blocca subito lo schermo con il blocco schermo di MangOS, senza passare prima da quello vecchio.
+
 ## 2026-12-16 22:33
 en: Setup Assistant is now in Launchpad, to change your name, picture and look at any time.
 it: L'Assistente Configurazione ora è nel Launchpad, per cambiare quando vuoi nome, immagine e aspetto.
