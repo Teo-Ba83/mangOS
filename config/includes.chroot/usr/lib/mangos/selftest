@@ -362,14 +362,28 @@ def lock_screen():
     ready = until(lambda: is_locked() is not None, True, 60, 1)
     if not check("lock screen: running in the background", ready):
         return
+    # an installed MangOS also runs light-locker (the fallback); the live
+    # session stops it. With it running, ⌥⌘L must still use the instant one.
+    if out(["pgrep", "-u", str(os.getuid()), "-x", "light-locker"])[0] != 0:
+        subprocess.Popen(["light-locker"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(8)
+    log("INFO light-locker running: %s" % (out(["pgrep", "-x", "light-locker"])[0] == 0))
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    act = lambda: out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
     t0 = time.time()
     out(["xflock4"], 15)
     locked = until(is_locked, True, 10)
     took = time.time() - t0
-    check("lock screen: ⌥⌘L locks", locked)
+    check("lock screen: ⌥⌘L locks with the instant lock screen", locked)
     check("lock screen: appears at once", locked and took < 2, "%.2f s" % took)
     log("INFO lock screen appeared after %.2f s" % took)
     if not locked:
+        if act() == "no":        # the slow LightDM lock screen took it: open it again
+            log("INFO the LightDM lock screen locked instead"); time.sleep(15)
+            shot("23-lock-screen-lightdm")
+            log("TYPE live"); log("KEY ret")
+            until(act, "yes", 60, 2)
         return
     rc, txt = out(["python3", "-c", "import gi; gi.require_version('Gtk','3.0'); gi.require_version('Gdk','3.0');"
                    "from gi.repository import Gdk, Gtk\n"
@@ -389,12 +403,10 @@ def lock_screen():
     time.sleep(3)
     shot("25-unlocked")
     # if it dies while locked, the session is locked by LightDM at once
-    sid = os.environ.get("XDG_SESSION_ID", "")
     out(["/usr/lib/mangos/lock"], 15)
     if not until(is_locked, True, 10):
         check("lock screen: locks a second time", False); return
     out(["pkill", "-KILL", "-u", str(os.getuid()), "-f", "python3 /usr/lib/mangos/locker$"])
-    act = lambda: out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
     gone = until(act, "no", 60, 1)
     check("lock screen: if it crashes, LightDM locks the session", gone, "session active: " + act())
     if gone:
