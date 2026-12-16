@@ -354,6 +354,17 @@ def until(fn, want, seconds, step=0.1):
     return False
 
 
+test_light_locker = None
+
+
+def session_state():
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    act = out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
+    lsblk = out(["lsblk", "-rno", "NAME,LABEL,MOUNTPOINT"])[1].replace("\n", "; ")
+    return "session active: %s; light-locker: %s; disks: %s" % (
+        act, out(["pgrep", "-x", "light-locker"])[0] == 0, lsblk)
+
+
 def lock_screen():
     """The instant lock screen (/usr/lib/mangos/locker): xflock4 (⌥⌘L, the
     Mango menu) must cover the screen within 2 seconds, keep the keyboard for
@@ -365,8 +376,9 @@ def lock_screen():
     # an installed MangOS also runs light-locker (the fallback); the live
     # session stops it. With it running, ⌥⌘L must still use the instant one.
     if out(["pgrep", "-u", str(os.getuid()), "-x", "light-locker"])[0] != 0:
-        subprocess.Popen(["light-locker"], start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        global test_light_locker
+        test_light_locker = subprocess.Popen(["light-locker"], start_new_session=True,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(8)
     log("INFO light-locker running: %s" % (out(["pgrep", "-x", "light-locker"])[0] == 0))
     sid = os.environ.get("XDG_SESSION_ID", "")
@@ -425,6 +437,15 @@ def lock_screen():
         log("TYPE live"); log("KEY ret")
         check("lock screen: the fallback opens with the password", until(act, "yes", 60, 2))
     check("lock screen: started again after the crash", until(lambda: is_locked() is not None, True, 30, 1))
+    # stop the light-locker this test started (the live session does not run
+    # it): it could lock the session again and stop the USB tests mounting
+    if test_light_locker is not None:
+        test_light_locker.terminate()
+        try:
+            test_light_locker.wait(10)
+        except subprocess.TimeoutExpired:
+            test_light_locker.kill()
+    log("INFO session active after the lock tests: " + act())
 
 
 def pump(seconds):
@@ -457,6 +478,7 @@ def usb_drives():
     log("PLUG stick")
     m = usb_wait("MANGOSTICK", True, 90)
     if not check("USB stick: mounted when plugged in", m is not None):
+        log("INFO " + session_state())
         return
     win = wait_for(lambda w: "MANGOSTICK" in (w.get_name() or ""), 30)
     check("USB stick: Finder opens it", win is not None)
@@ -484,6 +506,8 @@ def usb_drives():
     log("PLUG stick")
     m = usb_wait("MANGOSTICK", True, 90)
     same = False
+    if m is None:
+        log("INFO USB stick not mounted again: " + session_state())
     if m is not None:
         try:
             h = hashlib.sha256()
@@ -501,6 +525,7 @@ def usb_drives():
     log("PLUG hdd")
     m = usb_wait("BACKUPDISK", True, 90)
     if not check("external disk: mounted when plugged in", m is not None):
+        log("INFO " + session_state())
         return
     log("INFO external disk: Eject mode %s" % drives.how(m))
     t0 = time.time()
