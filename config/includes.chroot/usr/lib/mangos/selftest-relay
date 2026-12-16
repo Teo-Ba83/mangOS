@@ -2,7 +2,7 @@
 # VM test only (mangos-selftest.service, needs mangos.selftest on the kernel
 # command line): waits for the desktop session, starts the self-test inside it
 # as the session's user, and copies its log to the serial port for the host.
-out=/dev/ttyS0
+out=/dev/ttyS1   # ttyS0 has the kernel console and a login prompt (serial-getty)
 log=/run/mangos-selftest/log
 echo "MANGOS-SELFTEST BOOTED" > $out
 (
@@ -18,10 +18,13 @@ echo "MANGOS-SELFTEST BOOTED" > $out
       # shellcheck disable=SC2086
       runuser -u "$user" -- env $env /usr/lib/mangos/selftest > /run/mangos-selftest/stderr 2>&1 &
       st=$!
-      # heartbeat while it runs: where it is, and its last messages
+      echo "MANGOS-SELFTEST INFO self-test started as $user (pid $st)" > $out
+      # heartbeat when it has been quiet for a minute: where it is, its last messages
+      last=0
       while kill -0 $st 2>/dev/null; do
         sleep 60
         kill -0 $st 2>/dev/null || break
+        size=$(stat -c %s $log); [ "$size" != "$last" ] && { last=$size; continue; }   # still reporting
         ps -o pid=,stat=,wchan:24=,etime=,args= --ppid $st -p $st 2>/dev/null | sed 's/^/MANGOS-SELFTEST INFO ps: /' > $out
         tail -n 3 /run/mangos-selftest/stderr | sed 's/^/MANGOS-SELFTEST INFO stderr: /' > $out
       done

@@ -174,7 +174,7 @@ def run_app(desktop_id, label, names, framed=False, timeout=90):
         return (w.get_xid() not in old and w.get_window_type() == Wnck.WindowType.NORMAL
                 and any(n in cls(w) for n in names))
     w = wait_for(mine, timeout)
-    if not check(f"{label}: opens", w is not None, "no window in %d s" % timeout):
+    if not check(f"{label}: opens", w is not None, "" if w else "no window in %d s" % timeout):
         return
     if framed:
         ext = cardinals(w.get_xid(), "_NET_FRAME_EXTENTS")

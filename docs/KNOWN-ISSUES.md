@@ -387,3 +387,16 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
 - Profile pictures: initials, emoji (Noto Color Emoji) or a photo, saved
   through AccountsService (the login screen reads it from there) and in
   `~/.face`.
+
+## Automatic VM test of each build
+
+- Every ISO built on GitHub is started in a virtual machine (KVM) before it is
+  signed and published; if a check fails the build stops and nothing reaches
+  the update channels. The screenshots are kept for 30 days as the run's
+  "vm-test-build-N" artifact. A manual run can skip it (`skip_vm_test`).
+- It tests the live session in a VM (standard VGA, software rendering), not
+  Mac hardware: Wi-Fi, sleep, brightness, the GMA X3100 and real disks are
+  still checked by hand.
+- `mangos-selftest.service` and `/usr/lib/mangos/selftest` are in every image
+  but do nothing unless the kernel command line has `mangos.selftest`, which
+  only the VM test sets.

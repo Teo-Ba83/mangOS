@@ -7,10 +7,10 @@
 The ISO's own kernel and initrd are started with its boot menu's parameters
 plus `mangos.selftest`, which makes mangos-selftest.service (in the image)
 start /usr/lib/mangos/selftest inside the live desktop and copy its
-"MANGOS-SELFTEST ..." lines to the serial port. "SHOT name" lines make this
+"MANGOS-SELFTEST ..." lines to the second serial port. "SHOT name" lines make this
 script take a screenshot (QMP screendump) into OUTDIR.
 
-Writes OUTDIR/serial.log, OUTDIR/results.txt, the screenshots and
+Writes OUTDIR/serial.log (boot messages), OUTDIR/selftest.log, OUTDIR/results.txt, the screenshots and
 OUTDIR/contact-sheet.png (if ImageMagick is installed).
 Exit status: 0 all passed, 1 a check failed, 2 the test did not finish
 (no boot, timeout, crash). Uses KVM when /dev/kvm is usable (minutes), else
@@ -77,7 +77,8 @@ def main():
     append = " ".join(params + [f"locales={a.locale}", f"keyboard-layouts={a.keyboard}", "mangos.selftest",
                                 "console=tty0", "console=ttyS0,115200"])
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
-    serial = os.path.join(a.outdir, "serial.log")
+    serial = os.path.join(a.outdir, "selftest.log")      # second serial port (ttyS1): the self-test
+    console = os.path.join(a.outdir, "serial.log")       # first one (ttyS0): kernel and boot messages
     qmp_path = os.path.join(work, "qmp.sock")
     cmd = ["qemu-system-x86_64", "-m", str(a.memory), "-smp", "2",
            *(["-enable-kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]),
@@ -85,7 +86,7 @@ def main():
            "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
            "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
            "-cdrom", a.iso, "-kernel", kernel, "-initrd", initrd, "-append", append,
-           "-serial", f"file:{serial}", "-qmp", f"unix:{qmp_path},server,nowait", "-no-reboot"]
+           "-serial", f"file:{console}", "-serial", f"file:{serial}", "-qmp", f"unix:{qmp_path},server,nowait", "-no-reboot"]
     print(f"VM: {'KVM' if kvm else 'emulation (slow)'}; append: {append}", flush=True)
     vm = subprocess.Popen(cmd)
     qmp = QMP(qmp_path)
