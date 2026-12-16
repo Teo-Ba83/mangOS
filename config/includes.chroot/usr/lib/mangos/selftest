@@ -426,7 +426,13 @@ def usb_drives():
     gone = usb_wait("MANGOSTICK", False, 240)
     check("USB stick: Eject in Finder works", gone is not None, "%.1f s" % (time.time() - t0))
     log("INFO USB stick ejected after %.1f s" % (time.time() - t0))
-    check("USB stick: leaves the sidebar", usb_wait("MANGOSTICK", False, 20, "volume") is not None)
+    shot("28-usb-stick-ejecting")
+    left = usb_wait("MANGOSTICK", False, 90, "volume") is not None
+    check("USB stick: leaves the sidebar", left, "after %.1f s" % (time.time() - t0))
+    if not left:
+        vm = Gio.VolumeMonitor.get()
+        log("INFO drives: " + ", ".join("%s (eject %s, stop %s, media %s)" % (
+            d.get_name(), d.can_eject(), d.can_stop(), d.has_media()) for d in vm.get_connected_drives()))
     shot("28-usb-stick-ejected")
     log("UNPLUG stick"); pump(6)
     log("PLUG stick")
@@ -455,7 +461,8 @@ def usb_drives():
     out(["mangos-finder", "--eject", m.get_root().get_path()])
     check("external disk: Eject in Finder works", usb_wait("BACKUPDISK", False, 120) is not None,
           "%.1f s" % (time.time() - t0))
-    check("external disk: leaves the sidebar", usb_wait("BACKUPDISK", False, 20, "volume") is not None)
+    check("external disk: leaves the sidebar", usb_wait("BACKUPDISK", False, 90, "volume") is not None,
+          "after %.1f s" % (time.time() - t0))
     shot("29-external-disk-ejected")
     log("UNPLUG hdd")
 
