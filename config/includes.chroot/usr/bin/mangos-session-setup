@@ -41,6 +41,11 @@ ks() { # property new-value old-value...
   return 0
 }
 ks '<Super>space' mangos-spotlight mangos-launchpad
+# Xfce's defaults opened xfce4-appfinder, not in MangOS: Spotlight instead
+ks '<Alt>F2' mangos-spotlight 'xfce4-appfinder --collapsed'
+ks '<Alt>F3' mangos-spotlight xfce4-appfinder
+ks '<Super>r' mangos-spotlight 'xfce4-appfinder -c'
+ks '<Primary><Alt>Escape' xfce4-taskmanager xkill
 ks F3 mangos-mission-control
 ks '<Primary>Up' mangos-mission-control
 ks '<Primary><Shift>3' 'mangos-screenshot full' 'xfce4-screenshooter -f -s Pictures'
