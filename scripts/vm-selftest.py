@@ -94,11 +94,13 @@ def main():
     ap.add_argument("--locale", default="it_IT.UTF-8")
     ap.add_argument("--keyboard", default="it")
     ap.add_argument("--memory", type=int, default=4096)
+    ap.add_argument("--only", help="only these parts of the self-test, e.g. usb,lock")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="vm-selftest-")
     kernel, initrd, params = live_params(a.iso, work)
     append = " ".join(params + [f"locales={a.locale}", f"keyboard-layouts={a.keyboard}", "mangos.selftest",
+                                *([f"mangos.selftest.only={a.only}"] if a.only else []),
                                 "console=tty0", "console=ttyS0,115200"])
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     serial = os.path.join(a.outdir, "selftest.log")      # second serial port (ttyS1): the self-test

@@ -213,6 +213,17 @@ def main():
     except (OSError, IndexError):
         pass
     log("START " + ver)
+    # mangos.selftest.only=usb,lock,login: only those parts (trying a fix quickly)
+    only = next((w.split("=", 1)[1].split(",") for w in open("/proc/cmdline").read().split()
+                 if w.startswith("mangos.selftest.only=")), None)
+    if only:
+        wait_for(lambda w: "plank" in cls(w), 240)
+        time.sleep(20)
+        for part, fn in (("login", login_screen), ("lock", lock_screen), ("usb", usb_drives)):
+            if part in only:
+                fn()
+        log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
+        return
 
     bar = wait_for(lambda w: w.get_window_type() == Wnck.WindowType.DOCK and "mangos-menubar" in cls(w), 240)
     if check("top bar is running", bar is not None):

@@ -408,6 +408,10 @@ class Jobs:
         return False
 
 
+def volume_key(v):
+    return v.get_uuid() or v.get_identifier("unix-device") or v.get_name()
+
+
 class Finder(Jobs, Gtk.ApplicationWindow):
     def __init__(self, app, start):
         super().__init__(application=app, title="Mango Finder")
@@ -596,8 +600,13 @@ class Finder(Jobs, Gtk.ApplicationWindow):
                 continue
             loc.append((m.get_name(), root.get_uri(), "drive-removable-media-symbolic" if m.can_eject()
                         else "drive-harddisk-symbolic", m if ejectable else None))
+        present = set()
         for v in self.volumes.get_volumes():
-            if v.get_mount() is None and v.can_mount():
+            if v.get_mount() is None:
+                present.add(volume_key(v))
+        Finder.ejected &= present          # plugged out, or mounted again: show it again
+        for v in self.volumes.get_volumes():
+            if v.get_mount() is None and v.can_mount() and volume_key(v) not in Finder.ejected:
                 d = v.get_drive()
                 loc.append((v.get_name(), ("volume", v),
                             "drive-removable-media-symbolic" if d and d.is_removable() else "drive-harddisk-symbolic",
@@ -1622,6 +1631,7 @@ class Finder(Jobs, Gtk.ApplicationWindow):
 
     # ---------------------------------------------------------- drives and network (stage 4)
     ejecting = set()        # drives being ejected (all windows): a spinner instead of the button
+    ejected = set()         # volumes ejected but still connected (the stick ignored "eject"): hidden
 
     def finder_windows(self):
         app = self.get_application()
@@ -1644,6 +1654,8 @@ class Finder(Jobs, Gtk.ApplicationWindow):
                 w.open_location(GLib.get_home_dir())
         op = Gtk.MountOperation.new(self)
         state = {"done": False, "told": False}
+        d = drives.drive_of(obj)
+        keys = {volume_key(v) for v in d.get_volumes()} if d is not None else set()
 
         def notify(summary, body=""):
             try:
@@ -1673,6 +1685,8 @@ class Finder(Jobs, Gtk.ApplicationWindow):
         def done(ok, e):
             state["done"] = True
             Finder.ejecting.discard(name)
+            if ok:
+                Finder.ejected |= keys
             refresh()
             if ok:
                 if state["told"]:
