@@ -320,6 +320,21 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   connected, with a window (Settings: Ctrl+, or System Settings > Removable
   Drives). Eject with the button in the sidebar or Ctrl+E. A phone must be
   unlocked and set to "File transfer" for its files to appear.
+- Eject (`mangos/drives.py`, since build 79), as on the Mac: the drive leaves
+  the sidebar and the desktop and can be unplugged. Finder unmounts every
+  partition of the drive (data from a copy that just finished is written
+  first: the eject button turns into a spinner, the status bar counts down
+  what is left, after 2 seconds a notification says not to unplug it yet),
+  then powers the drive off in the background (UDisks2 PowerOff; Eject for
+  a CD). Before, GIO's eject waited for the stick to answer "eject", which
+  many USB sticks never do: the stick stayed in the sidebar and on the
+  desktop and it looked as if nothing happened (reproduced in the VM test
+  with a virtual USB stick: unmounted after 3 s, still listed 96 s later).
+  A stick that is still connected after Eject stays hidden in the sidebar
+  until it is unplugged or opened again. Windows showing the drive go to
+  the home folder first, so Finder does not keep it busy.
+  `mangos-finder --eject PATH` does the same from a terminal; the VM test
+  plugs in a virtual USB stick and an external disk on every build.
 - Network: computers sharing files (Windows, Mac, NAS) appear under Network
   when they announce themselves (Avahi, Windows network browsing; recent
   Windows versions often do not, wsdd is not in Debian 13); otherwise use
@@ -368,8 +383,37 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   LightDM, LightDM shows the login again. Tested with LightDM 1.32 in test
   mode (right password, wrong password) and in the VM test (switch user, wrong
   password, right password); **not yet on the MacBook**.
-- The lock screen is the same screen (light-locker hands the unlock to
-  LightDM): only the locked user, no power buttons.
+- Locking is instant (since build 78): `/usr/lib/mangos/locker` runs in the
+  background for the whole session with its window already built, so locking
+  only shows it over the desktop, as on the Mac, instead of switching to
+  LightDM's screen (several seconds on the MacBook4,1). It looks like the
+  login screen (shared code: `mangos/lockui.py`) and checks the password with
+  PAM (`/etc/pam.d/mangos-locker`).
+  - Everything that locks goes through it: xflock4 (⌥⌘L, the Mango menu, the
+    hot corners) runs xfce4-session's `LockCommand` = `/usr/lib/mangos/lock`;
+    the power manager locks before sleeping the same way; the locker also
+    locks on logind's PrepareForSleep (with a delay inhibitor so the screen is
+    covered before the Mac sleeps), on `loginctl lock-session`, and 5 seconds
+    after the screen blanks. light-locker's own locking is off (dconf).
+  - Since build 82, ⌥⌘L, the Mango menu and the hot corners run
+    `/usr/lib/mangos/lock` directly, and light-locker no longer starts at
+    login (a per-user autostart override written by mangos-session-setup;
+    Session and Startup can turn it back on). Before, while light-locker ran,
+    Xfce sometimes locked with it instead of the instant lock screen: about 6
+    seconds on the MacBook4,1, LightDM's screen with small password dots
+    (reported on the Mac; the VM test did not see it because the live
+    session stops light-locker; it now starts it first). The fallback when
+    the instant lock screen cannot lock is LightDM itself (`dm-tool lock`).
+  - While locked it holds the keyboard and pointer (X grab) and raises its
+    window every second (notifications cannot stay on top). If it cannot take
+    the keyboard within 3 seconds, or is not running, `lock` uses
+    light-locker (LightDM's screen) instead. If it dies while locked,
+    `locker-session` locks with light-locker at once and starts it again.
+  - Known limits, as with every X11 lock screen: Ctrl+Alt+F1..F6 still
+    switch to a text console (which asks for a password itself); between a
+    crash of the locker and light-locker taking over there is about a
+    second.
+  - The live session never locks by itself (sleep, blank screen); ⌥⌘L does.
 - The background is the user's wallpaper, blurred: each session leaves a small
   blurred copy in `/var/lib/mangos/login/<user>.jpg` at login and when the
   look changes (the login screen runs as "lightdm" and cannot read home
@@ -381,7 +425,7 @@ marked **untested on hardware** still need a try on the real MacBook A1181.
   switched to that choice on update.
 - Setup Assistant: shown once per user at the first login after installing
   (not in the live session, not to users who already saw the old welcome
-  window). Launchpad > Setup Assistant opens it again. Changing the language
+  window). Launchpad > Setup Assistant opens it again (missing from Launchpad in builds 77-80: its categories were not among those Launchpad shows; the VM test now checks that the MangOS apps are listed). Changing the language
   or the update channel asks for the password (administrator), and a new
   language is used after logging out and in, which the assistant does.
 - Profile pictures: initials, emoji (Noto Color Emoji) or a photo, saved

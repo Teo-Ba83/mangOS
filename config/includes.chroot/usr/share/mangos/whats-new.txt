@@ -6,6 +6,28 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-18 00:06
+en: The trackpad now pauses while you type, so a palm brushing it no longer moves the cursor into the middle of your text.
+it: Il trackpad ora si ferma mentre scrivi, così sfiorarlo con il palmo non sposta più il cursore in mezzo al testo.
+
+## 2026-12-16 22:59
+en: ⌥⌘L locks the screen straight away with the MangOS lock screen, without first trying the old one.
+it: ⌥⌘L blocca subito lo schermo con il blocco schermo di MangOS, senza passare prima da quello vecchio.
+
+## 2026-12-16 22:33
+en: Setup Assistant is now in Launchpad, to change your name, picture and look at any time.
+it: L'Assistente Configurazione ora è nel Launchpad, per cambiare quando vuoi nome, immagine e aspetto.
+en: ⌥F2 opens Spotlight instead of an error.
+it: ⌥F2 apre Spotlight invece di un errore.
+
+## 2026-12-16 14:36
+en: Ejecting a USB stick or an external disk in Finder now shows that it is working, tells you not to unplug it while data is still being written, and external disks leave the sidebar like on a Mac.
+it: Quando espelli una chiavetta o un disco esterno nel Finder ora vedi che sta lavorando, ti avvisa di non scollegarla mentre sta ancora scrivendo i dati, e i dischi esterni spariscono dalla barra laterale come su Mac.
+
+## 2026-12-16 09:40
+en: The lock screen now appears instantly, like on a Mac, also when the Mac goes to sleep or the screen turns off.
+it: Il blocco schermo ora compare all'istante, come su Mac, anche quando il Mac va in stop o lo schermo si spegne.
+
 ## 2026-12-15 23:55
 en: A new login and lock screen like the Mac's: your wallpaper blurred, the date and a large clock, your picture and the password field. Sleep, Restart and Shut Down are below it at login.
 it: Nuova schermata di login e di blocco come su Mac: il tuo sfondo sfocato, la data e un grande orologio, la tua immagine e il campo password. Sotto ci sono Stop, Riavvia e Spegni.

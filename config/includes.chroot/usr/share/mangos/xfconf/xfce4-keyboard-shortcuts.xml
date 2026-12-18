@@ -3,7 +3,19 @@
      Cmd into Ctrl for apps and sends Super+Space for Cmd+Space (Spotlight). -->
 <channel name="xfce4-keyboard-shortcuts" version="1.0">
   <property name="commands" type="empty">
+    <!-- Xfce's own defaults opened xfce4-appfinder, which MangOS does not
+         have ("Failed to launch shortcut <Alt>F2"): Spotlight instead. -->
+    <property name="default" type="empty">
+      <property name="&lt;Alt&gt;F2" type="string" value="mangos-spotlight"/>
+      <property name="&lt;Alt&gt;F3" type="string" value="mangos-spotlight"/>
+      <property name="&lt;Super&gt;r" type="string" value="mangos-spotlight"/>
+      <property name="&lt;Primary&gt;&lt;Alt&gt;Escape" type="string" value="xfce4-taskmanager"/>
+      <property name="&lt;Primary&gt;&lt;Alt&gt;l" type="string" value="/usr/lib/mangos/lock"/>
+    </property>
     <property name="custom" type="empty">
+      <property name="&lt;Alt&gt;F2" type="string" value="mangos-spotlight"/>
+      <property name="&lt;Alt&gt;F3" type="string" value="mangos-spotlight"/>
+      <property name="&lt;Super&gt;r" type="string" value="mangos-spotlight"/>
       <property name="&lt;Super&gt;space" type="string" value="mangos-spotlight"/>
       <property name="F3" type="string" value="mangos-mission-control"/>
       <property name="&lt;Primary&gt;Up" type="string" value="mangos-mission-control"/>
@@ -14,7 +26,7 @@
       <property name="&lt;Primary&gt;&lt;Shift&gt;4" type="string" value="mangos-screenshot area"/>
       <property name="&lt;Primary&gt;&lt;Shift&gt;5" type="string" value="mangos-screenshot tool"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;t" type="string" value="xfce4-terminal"/>
-      <property name="&lt;Primary&gt;&lt;Alt&gt;l" type="string" value="xflock4"/>
+      <property name="&lt;Primary&gt;&lt;Alt&gt;l" type="string" value="/usr/lib/mangos/lock"/>
       <property name="XF86MonBrightnessUp" type="string" value="mangos-brightness up"/>
       <property name="XF86MonBrightnessDown" type="string" value="mangos-brightness down"/>
       <property name="XF86AudioRaiseVolume" type="string" value="mangos-volume up"/>

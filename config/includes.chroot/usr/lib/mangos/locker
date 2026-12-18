@@ -1,0 +1,520 @@
+#!/usr/bin/python3
+"""MangOS instant lock screen.
+
+Runs in the background for the whole desktop session (started and watched by
+/usr/lib/mangos/locker-session) with its window already built, so locking
+only has to show it, as on the Mac: the screen is covered at once, instead of
+switching to LightDM's login screen as light-locker does (seconds on an old
+Mac). It looks like the login screen (mangos.lockui) and checks the password
+with PAM (/etc/pam.d/mangos-locker).
+
+Locks when asked over D-Bus (org.mangos.Locker.Lock, which /usr/lib/mangos/lock
+calls: xflock4, ⌥⌘L, the Mango menu, the hot corners, Xfce's power manager
+before sleeping), before the computer sleeps (logind PrepareForSleep, with a
+delay inhibitor so the screen is locked first), when logind asks
+(`loginctl lock-session`) and 5 seconds after the screen saver blanks the
+screen (what light-locker did; its own locking is turned off in dconf).
+
+While locked it holds the keyboard and the pointer (an X grab: nothing else
+receives input) and keeps its window on top. If it cannot get the grab, or
+dies while locked, locker-session locks with light-locker instead, so the
+desktop is never left open.
+
+   locker --preview      the lock screen in a normal window (screenshots, no grab)
+"""
+import ctypes, ctypes.util, os, pwd, sys, threading, time
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
+from mangos import tr
+from mangos.lockui import Face, avatar, install_css, login_picture, shake
+
+PREVIEW = "--preview" in sys.argv
+NAME, PATH = "org.mangos.Locker", "/org/mangos/Locker"
+STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "mangos-locked")
+IFACE = """<node><interface name="org.mangos.Locker">
+  <method name="Lock"><arg type="b" direction="out"/></method>
+  <method name="IsLocked"><arg type="b" direction="out"/></method>
+  <signal name="Changed"><arg type="b"/></signal>
+</interface></node>"""
+SAVER_DELAY = 5          # seconds of blank screen before locking
+# The live session never locks by itself (mangos-session-setup); ⌥⌘L still does.
+LIVE = "boot=live" in open("/proc/cmdline").read().split()
+
+
+LOGFILE = os.path.expanduser("~/.cache/mangos/locker.log")
+
+
+def log(*a):
+    """To the session log and to ~/.cache/mangos/locker.log (kept small), so a
+    slow or failed lock can be looked at afterwards."""
+    line = " ".join(str(x) for x in a)
+    print("mangos-locker:", line, file=sys.stderr, flush=True)
+    try:
+        os.makedirs(os.path.dirname(LOGFILE), exist_ok=True)
+        if os.path.exists(LOGFILE) and os.path.getsize(LOGFILE) > 100_000:
+            os.replace(LOGFILE, LOGFILE + ".old")
+        with open(LOGFILE, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
+
+
+# ---- PAM, through ctypes (the password is checked by pam_unix's helper)
+class PamMessage(ctypes.Structure):
+    _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+
+class PamResponse(ctypes.Structure):
+    _fields_ = [("resp", ctypes.c_void_p), ("resp_retcode", ctypes.c_int)]
+
+
+CONV = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(PamMessage)),
+                        ctypes.POINTER(ctypes.POINTER(PamResponse)), ctypes.c_void_p)
+
+
+class PamConv(ctypes.Structure):
+    _fields_ = [("conv", CONV), ("appdata_ptr", ctypes.c_void_p)]
+
+
+libc = ctypes.CDLL(ctypes.util.find_library("c"))
+libc.calloc.restype, libc.calloc.argtypes = ctypes.c_void_p, [ctypes.c_size_t, ctypes.c_size_t]
+libc.strdup.restype, libc.strdup.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
+pam = ctypes.CDLL("libpam.so.0")
+pam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(PamConv), ctypes.POINTER(ctypes.c_void_p)]
+pam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+pam.pam_setcred.argtypes = [ctypes.c_void_p, ctypes.c_int]
+pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+
+
+def check_password(user, password):
+    secret, login = password.encode(), user.encode()
+
+    def conv(n, msgs, resp, _data):
+        arr = libc.calloc(n, ctypes.sizeof(PamResponse))
+        if not arr:
+            return 5                       # PAM_BUF_ERR
+        r = ctypes.cast(arr, ctypes.POINTER(PamResponse))
+        for i in range(n):
+            style = msgs[i].contents.msg_style
+            if style == 1:                 # PAM_PROMPT_ECHO_OFF: the password
+                r[i].resp = libc.strdup(secret)
+            elif style == 2:               # PAM_PROMPT_ECHO_ON: the user name
+                r[i].resp = libc.strdup(login)
+        resp[0] = r                        # PAM frees the array and the strings
+        return 0
+
+    cb = CONV(conv)
+    conv_struct = PamConv(cb, None)
+    handle = ctypes.c_void_p()
+    rc = pam.pam_start(b"mangos-locker", login, ctypes.byref(conv_struct), ctypes.byref(handle))
+    if rc != 0:
+        log("pam_start failed", rc)
+        return False
+    rc = pam.pam_authenticate(handle, 0)
+    if rc == 0:
+        pam.pam_setcred(handle, 0x0010)    # PAM_REFRESH_CRED
+    pam.pam_end(handle, rc)
+    return rc == 0
+
+
+# ---- the X screen saver (the screen blanking set by the power manager)
+class SaverInfo(ctypes.Structure):
+    _fields_ = [("window", ctypes.c_ulong), ("state", ctypes.c_int), ("kind", ctypes.c_int),
+                ("til_or_since", ctypes.c_ulong), ("idle", ctypes.c_ulong), ("event_mask", ctypes.c_ulong)]
+
+
+class Saver:
+    def __init__(self):
+        self.ok = False
+        try:
+            self.x = ctypes.CDLL("libX11.so.6"); self.xss = ctypes.CDLL("libXss.so.1")
+            self.x.XOpenDisplay.restype = ctypes.c_void_p; self.x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            self.x.XDefaultRootWindow.restype = ctypes.c_ulong
+            self.x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            self.xss.XScreenSaverQueryInfo.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(SaverInfo)]
+            self.dpy = self.x.XOpenDisplay(None)
+            self.root = self.x.XDefaultRootWindow(self.dpy)
+            self.info = SaverInfo()
+            self.ok = bool(self.dpy)
+        except OSError as e:
+            log("no screen saver extension:", e)
+
+    def blanked(self):
+        return self.ok and self.xss.XScreenSaverQueryInfo(self.dpy, self.root, ctypes.byref(self.info)) \
+            and self.info.state == 1       # ScreenSaverOn
+
+
+class Locker(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL if PREVIEW else Gtk.WindowType.POPUP)
+        self.set_decorated(False)
+        self.set_title("MangOS Lock Screen")
+        self.locked = False
+        self.busy = False
+        self.on_change = []
+        pw = pwd.getpwuid(os.getuid())
+        self.login = pw.pw_name
+        self.display_name = pw.pw_gecos.split(",")[0].strip() or self.login
+
+        self.fixed = Gtk.Fixed(); self.add(self.fixed)
+        self.face, self.geom = None, None
+        self.card = b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.picture = Gtk.Image(); b.pack_start(self.picture, False, False, 0)
+        self.name = Gtk.Label(label=self.display_name); self.name.get_style_context().add_class("gr-name")
+        b.pack_start(self.name, False, False, 0)
+        self.shaker = Gtk.Box(halign=Gtk.Align.CENTER)
+        self.entry = Gtk.Entry(visibility=False, width_chars=22)
+        self.entry.get_style_context().add_class("gr-pass")
+        self.entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "go-next-symbolic")
+        self.entry.connect("icon-press", lambda *_: self.submit())
+        self.entry.connect("activate", lambda *_: self.submit())
+        self.shaker.pack_start(self.entry, False, False, 0)
+        b.pack_start(self.shaker, False, False, 2)
+        self.hint = Gtk.Label(); self.hint.get_style_context().add_class("gr-hint")
+        b.pack_start(self.hint, False, False, 0)
+        self.connect("key-press-event", self.on_key)
+        self.connect("grab-broken-event", lambda *_: self.locked and GLib.timeout_add(100, self.regrab) and False)
+        self.connect("delete-event", lambda *_: True)
+        self.card.show_all(); self.fixed.show()
+        self.place()
+        self.refresh()
+        self.realize()
+        # a new wallpaper or picture is prepared now, not when locking
+        GLib.timeout_add_seconds(30, self.prewarm)
+
+    def prewarm(self):
+        if not self.locked:
+            self.place(); self.refresh()
+        return True
+
+    def place(self):
+        """Cover every monitor, with the clock and the password on the primary
+        one; again when the monitors changed since the last lock."""
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        if PREVIEW:
+            sw, sh, gx, gy = geo.width, geo.height, 0, 0
+        else:
+            sw = sh = 0
+            for i in range(disp.get_n_monitors()):
+                g = disp.get_monitor(i).get_geometry()
+                sw, sh = max(sw, g.x + g.width), max(sh, g.y + g.height)
+            gx, gy = geo.x, geo.y
+        geom = (sw, sh, gx, gy, geo.width, geo.height)
+        if geom == self.geom:
+            return
+        self.geom = geom
+        self.set_default_size(sw, sh); self.resize(sw, sh); self.move(0, 0)
+        old = self.face
+        self.face = Face(geo.width, geo.height)
+        self.face.set_size_request(geo.width, geo.height)
+        if old is not None:
+            old.bottom.remove(self.card)
+            self.fixed.remove(old)
+            self.face.set_background(old.bg_path)
+        self.face.bottom.pack_start(self.card, False, False, 0)
+        self.fixed.put(self.face, gx, gy)
+        self.face.show_all()
+
+    # ---- what changes between two locks: picture, background, clock
+    def refresh(self):
+        try:   # the name may have changed (Setup Assistant, Settings)
+            self.display_name = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip() or self.login
+            self.name.set_text(self.display_name)
+        except KeyError:
+            pass
+        face = os.path.expanduser("~/.face")
+        icon = "/var/lib/AccountsService/icons/" + self.login
+        pic = face if os.path.isfile(face) else icon
+        try:
+            pstamp = (pic, os.stat(pic).st_mtime, self.display_name)
+        except OSError:
+            pstamp = (None, 0, self.display_name)
+        if pstamp != getattr(self, "pic_stamp", 0):
+            self.pic_stamp = pstamp
+            self.picture.set_from_pixbuf(avatar(pic, self.display_name, 96))
+        path = login_picture(self.login)
+        try:
+            stamp = (path, os.stat(path).st_mtime) if path else None
+        except OSError:
+            stamp = None
+        if stamp != getattr(self, "bg_stamp", 0):
+            self.bg_stamp = stamp
+            self.face.set_background(path, force=True)
+        self.face.tick(); self.face.update_status()
+        self.entry.set_text(""); self.entry.set_sensitive(True)
+        self.hint.set_text(tr("Enter Password", "Inserisci la password"))
+
+    # ---- lock
+    def lock(self, done=None, why="request"):
+        """Cover the screen and take the input; done(True) once it is so."""
+        if self.locked:
+            if done:
+                done(True)
+            return
+        t0 = time.monotonic()
+        self.place()
+        self.refresh()
+        self.show(); self.present()
+        win = self.get_window()
+        win.raise_()
+        state = {"tries": 0, "seen": set(), "kbd_only": False}
+
+        def locked_now(caps):
+            self.set_locked(True)
+            self.entry.grab_focus()
+            self.ticks = [GLib.timeout_add_seconds(1, self.keep_on_top),
+                          GLib.timeout_add_seconds(30, self.face.update_status)]
+            log("locked (%s) after %.2f s, %d tries%s%s" % (
+                why, time.monotonic() - t0, state["tries"] + 1,
+                ", keyboard only" if caps == Gdk.SeatCapabilities.KEYBOARD else "",
+                (", grab refused first: " + ", ".join(sorted(state["seen"]))) if state["seen"] else ""))
+            if done:
+                done(True)
+
+        def try_grab():
+            seat = Gdk.Display.get_default().get_default_seat()
+            st = seat.grab(win, Gdk.SeatCapabilities.ALL, False, None, None, None)
+            if st == Gdk.GrabStatus.SUCCESS:
+                locked_now(Gdk.SeatCapabilities.ALL); return False
+            state["seen"].add(st.value_nick)
+            # after 1.5 s the keyboard alone is enough: the window covers the
+            # screen, and the pointer is taken as soon as it is free (regrab)
+            if state["tries"] >= 15:
+                st2 = seat.grab(win, Gdk.SeatCapabilities.KEYBOARD, False, None, None, None)
+                if st2 == Gdk.GrabStatus.SUCCESS:
+                    locked_now(Gdk.SeatCapabilities.KEYBOARD)
+                    GLib.timeout_add(500, self.regrab_pointer)
+                    return False
+                state["seen"].add("keyboard " + st2.value_nick)
+            state["tries"] += 1
+            if state["tries"] >= 50:     # 5 seconds: someone holds the keyboard
+                log("could not take the keyboard (%s) after %.2f s: LightDM locks instead" % (
+                    ", ".join(sorted(state["seen"])), time.monotonic() - t0))
+                self.hide()
+                if done:
+                    done(False)
+                return False
+            return True
+        if try_grab():
+            GLib.timeout_add(100, try_grab)
+
+    def regrab_pointer(self):
+        """Locked with the keyboard only: take the pointer too once it is free."""
+        if not self.locked:
+            return False
+        st = Gdk.Display.get_default().get_default_seat().grab(
+            self.get_window(), Gdk.SeatCapabilities.ALL, False, None, None, None)
+        return st != Gdk.GrabStatus.SUCCESS
+
+    def regrab(self):
+        if self.locked:
+            Gdk.Display.get_default().get_default_seat().grab(
+                self.get_window(), Gdk.SeatCapabilities.ALL, False, None, None, None)
+        return False
+
+    def keep_on_top(self):
+        if not self.locked:
+            return False
+        self.get_window().raise_()
+        self.face.tick()
+        return True
+
+    def set_locked(self, on):
+        self.locked = on
+        try:
+            if on:
+                open(STATE, "w").close()
+            elif os.path.exists(STATE):
+                os.unlink(STATE)
+        except OSError as e:
+            log("state file:", e)
+        for fn in self.on_change:
+            fn(on)
+
+    def unlock(self):
+        for t in getattr(self, "ticks", []):
+            GLib.source_remove(t)
+        self.ticks = []
+        Gdk.Display.get_default().get_default_seat().ungrab()
+        self.hide()
+        self.set_locked(False)
+        self.entry.set_text("")
+
+    # ---- password
+    def submit(self):
+        if self.busy:
+            return
+        pw = self.entry.get_text()
+        if not pw:
+            return
+        if PREVIEW:
+            self.wrong(); return
+        self.busy = True
+        self.entry.set_sensitive(False)
+
+        def work():
+            ok = False
+            try:
+                ok = check_password(self.login, pw)
+            except Exception as e:
+                log("PAM:", e)
+            GLib.idle_add(self.checked, ok)
+        threading.Thread(target=work, daemon=True).start()
+
+    def checked(self, ok):
+        self.busy = False
+        if ok and self.locked:
+            self.unlock()
+        else:
+            self.wrong()
+        return False
+
+    def wrong(self):
+        self.entry.set_sensitive(True); self.entry.set_text(""); self.entry.grab_focus()
+        self.hint.set_text(tr("Wrong password. Try again.", "Password errata. Riprova."))
+        shake(self.shaker)
+
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            self.entry.set_text(""); return True
+        if not self.entry.has_focus() and self.entry.get_sensitive():
+            self.entry.grab_focus()
+        return False
+
+
+class Service:
+    """D-Bus (session: Lock, IsLocked; system: logind) and the screen saver."""
+    def __init__(self, locker, loop):
+        self.l, self.loop = locker, loop
+        self.conn = None
+        self.inhibit_fd = -1
+        self.session_path = None
+        self.blank_since = None
+        locker.on_change.append(self.changed)
+        Gio.bus_own_name(Gio.BusType.SESSION, NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                         self.on_bus, None, self.on_lost)
+        try:
+            self.sys = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            self.sys.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager",
+                                      "PrepareForSleep", "/org/freedesktop/login1", None,
+                                      Gio.DBusSignalFlags.NONE, self.on_sleep)
+            sid = os.environ.get("XDG_SESSION_ID")
+            if sid:
+                self.session_path = self.sys.call_sync(
+                    "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                    "GetSession", GLib.Variant("(s)", (sid,)), GLib.VariantType("(o)"),
+                    Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+                for sig in ("Lock", "Unlock"):
+                    self.sys.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Session",
+                                              sig, self.session_path, None, Gio.DBusSignalFlags.NONE,
+                                              self.on_session)
+            if not LIVE:
+                self.take_inhibitor()
+        except Exception as e:
+            self.sys = None
+            log("logind:", e)
+        self.saver = Saver()
+        GLib.timeout_add_seconds(1, self.watch_saver)
+
+    def on_bus(self, conn, _name):
+        self.conn = conn
+        node = Gio.DBusNodeInfo.new_for_xml(IFACE)
+        conn.register_object(PATH, node.interfaces[0], self.on_call, None, None)
+        log("ready")
+
+    def on_lost(self, _conn, _name):
+        log("another lock screen runs, or the session bus is gone: quitting")
+        self.loop.quit()
+
+    def on_call(self, _c, _sender, _path, _iface, method, _params, inv):
+        if method == "Lock":
+            self.l.lock(lambda ok: inv.return_value(GLib.Variant("(b)", (ok,))), "asked")
+        elif method == "IsLocked":
+            inv.return_value(GLib.Variant("(b)", (self.l.locked,)))
+
+    def changed(self, on):
+        if self.conn:
+            self.conn.emit_signal(None, PATH, NAME, "Changed", GLib.Variant("(b)", (on,)))
+        if self.sys and self.session_path:
+            try:
+                # not waited for: showing the lock screen must not wait for logind
+                self.sys.call("org.freedesktop.login1", self.session_path,
+                              "org.freedesktop.login1.Session", "SetLockedHint",
+                              GLib.Variant("(b)", (on,)), None, Gio.DBusCallFlags.NONE, 2000, None,
+                              lambda c, r: self.hint_done(c, r))
+            except Exception as e:
+                log("SetLockedHint:", e)
+
+    def hint_done(self, conn, res):
+        try:
+            conn.call_finish(res)
+        except GLib.Error as e:
+            log("SetLockedHint:", e.message)
+
+    # ---- sleep: lock first, then let the computer sleep
+    def take_inhibitor(self):
+        if self.inhibit_fd >= 0 or not self.sys:
+            return
+        try:
+            ret, fds = self.sys.call_with_unix_fd_list_sync(
+                "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+                "Inhibit", GLib.Variant("(ssss)", ("sleep", "MangOS", "Lock the screen first", "delay")),
+                GLib.VariantType("(h)"), Gio.DBusCallFlags.NONE, 5000, None, None)
+            self.inhibit_fd = fds.get(ret.unpack()[0])
+        except Exception as e:
+            log("inhibit:", e)
+
+    def release_inhibitor(self):
+        if self.inhibit_fd >= 0:
+            os.close(self.inhibit_fd)
+            self.inhibit_fd = -1
+        return False
+
+    def on_sleep(self, _c, _s, _p, _i, _sig, params):
+        if LIVE:
+            return
+        if params.unpack()[0]:
+            # the window must be drawn before the computer sleeps
+            self.l.lock(lambda ok: GLib.timeout_add(400, self.release_inhibitor), "sleep")
+            GLib.timeout_add_seconds(4, self.release_inhibitor)   # never hold sleep longer
+        else:
+            self.take_inhibitor()
+
+    def on_session(self, _c, _s, _p, _i, sig, _params):
+        if sig == "Lock":
+            self.l.lock(why="logind")
+        elif sig == "Unlock" and self.l.locked:
+            self.l.unlock()
+
+    def watch_saver(self):
+        if LIVE:
+            return False
+        if self.saver.blanked() and not self.l.locked:
+            self.blank_since = self.blank_since or time.monotonic()
+            if time.monotonic() - self.blank_since >= SAVER_DELAY:
+                self.blank_since = None
+                self.l.lock(lambda ok: ok or os.system("/usr/lib/mangos/lock-fallback >/dev/null 2>&1 &"), "screen blank")
+        else:
+            self.blank_since = None
+        return True
+
+
+def main():
+    install_css()
+    locker = Locker()
+    if PREVIEW:
+        locker.set_default_size(locker.face.W, locker.face.H)
+        locker.connect("destroy", Gtk.main_quit)
+        locker.show(); locker.entry.grab_focus()
+        Gtk.main(); return
+    loop = GLib.MainLoop()
+    Service(locker, loop)
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

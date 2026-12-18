@@ -111,7 +111,7 @@ jobs:
         if: ${{ !inputs.skip_vm_test }}
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils xorriso imagemagick
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils xorriso imagemagick dosfstools
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           python3 scripts/vm-selftest.py out/MangOS-*-amd64.iso vm-test --timeout 1500
@@ -186,8 +186,13 @@ jobs:
       # Every build is a beta (pre-release). Builds reach the stable channel
       # (the release marked "latest") only when promoted with the
       # "Promote a build to stable" workflow.
+      # GitHub sometimes drops the upload of one of the 2 GB ISOs (it answers
+      # with an HTML error page): the next step uploads every file again, one
+      # at a time, with retries.
       - name: Publish to the public updates repository (beta)
+        id: publish
         if: env.HAS_UPDATES_TOKEN == 'true'
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ steps.meta.outputs.updates_repo }}
@@ -203,6 +208,35 @@ jobs:
             out/mangos-system.deb
             out/mangos-system.deb.sigstore.json
             out/mangos-system.version
+
+      - name: Publish again, file by file (an upload failed)
+        if: env.HAS_UPDATES_TOKEN == 'true' && steps.publish.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.MANGOS_UPDATES_TOKEN }}
+          REPO: ${{ steps.meta.outputs.updates_repo }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$REPO" --prerelease --latest=false \
+              --title "MangOS $TAG (beta)" --notes-file release-notes.md
+          uploaded() {   # the size GitHub has for this file, or nothing
+            gh release view "$TAG" -R "$REPO" --json assets \
+              --jq ".assets[] | select(.name == \"$(basename "$1")\" and .state == \"uploaded\") | .size"
+          }
+          for f in out/*.iso out/*.iso.sha256 out/mangos-system.deb out/mangos-system.deb.sigstore.json out/mangos-system.version; do
+            [ "$(uploaded "$f")" = "$(stat -c %s "$f")" ] && { echo "$f: already there"; continue; }
+            ok=no
+            for try in 1 2 3 4; do
+              if gh release upload "$TAG" -R "$REPO" --clobber "$f"; then ok=yes; break; fi
+              echo "Upload of $f failed (try $try), again in $((try * 30)) s"; sleep $((try * 30))
+            done
+            [ "$ok" = yes ] || { echo "::error::Could not upload $f"; exit 1; }
+          done
+          # every file must be there, with the right size
+          for f in out/*.iso out/mangos-system.deb; do
+            size=$(uploaded "$f")
+            [ "$size" = "$(stat -c %s "$f")" ] || { echo "::error::$f: uploaded size ${size:-none}"; exit 1; }
+          done
 
       - name: Publish to this repository (no updates token configured)
         if: env.HAS_UPDATES_TOKEN != 'true'

@@ -41,6 +41,14 @@ ks() { # property new-value old-value...
   return 0
 }
 ks '<Super>space' mangos-spotlight mangos-launchpad
+# Xfce's defaults opened xfce4-appfinder, not in MangOS: Spotlight instead
+ks '<Alt>F2' mangos-spotlight 'xfce4-appfinder --collapsed'
+ks '<Alt>F3' mangos-spotlight xfce4-appfinder
+ks '<Super>r' mangos-spotlight 'xfce4-appfinder -c'
+ks '<Primary><Alt>Escape' xfce4-taskmanager xkill
+# ⌥⌘L straight to the instant lock screen: through xflock4, Xfce sometimes
+# chose light-locker (LightDM's screen, seconds slower, small password dots)
+ks '<Primary><Alt>l' /usr/lib/mangos/lock xflock4
 ks F3 mangos-mission-control
 ks '<Primary>Up' mangos-mission-control
 ks '<Primary><Shift>3' 'mangos-screenshot full' 'xfce4-screenshooter -f -s Pictures'
@@ -139,6 +147,21 @@ fi
 # volume and battery were invisible on the light top bar. Use WhiteSur-light.
 if [ "$(xfconf-query -c xsettings -p /Net/IconThemeName 2>/dev/null)" = WhiteSur ]; then
   xfconf-query -c xsettings -p /Net/IconThemeName -s WhiteSur-light
+fi
+
+# Lock with the instant MangOS lock screen (older systems may have
+# an empty LockCommand of their own)
+[ -n "$(xfconf-query -c xfce4-session -p /general/LockCommand 2>/dev/null)" ] ||
+  xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s /usr/lib/mangos/lock
+# light-locker is not needed any more: while it ran, Xfce sometimes locked with
+# it (slow) instead of the instant lock screen. The fallback when the instant
+# one cannot lock is LightDM itself (dm-tool lock). Users can turn it back on
+# in Session and Startup (this only hides it for this user).
+if ! $live && [ -e /etc/xdg/autostart/light-locker.desktop ] && [ ! -e "$HOME/.config/autostart/light-locker.desktop" ]; then
+  mkdir -p "$HOME/.config/autostart"
+  printf '[Desktop Entry]\nType=Application\nName=Screen Locker\nExec=light-locker\nHidden=true\n' \
+    > "$HOME/.config/autostart/light-locker.desktop"
+  pkill -u "$(id -u)" -x light-locker 2>/dev/null || true
 fi
 
 if $live; then

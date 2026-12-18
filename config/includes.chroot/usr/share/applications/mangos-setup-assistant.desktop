@@ -6,5 +6,5 @@ Comment=Language, Wi-Fi, profile picture, look and updates, step by step
 Comment[it]=Lingua, Wi-Fi, immagine del profilo, aspetto e aggiornamenti, passo per passo
 Exec=mangos-setup-assistant --again
 Icon=mangos-logo
-Categories=Settings;System;
+Categories=Settings;System;X-MangOS-Launchpad;
 Keywords=setup;welcome;first;assistente;configurazione;benvenuto;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=MangOS Lock Screen
+Comment=Locks the screen instantly
+Exec=/usr/lib/mangos/locker-session
+OnlyShowIn=XFCE;
+NoDisplay=true

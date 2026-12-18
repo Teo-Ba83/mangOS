@@ -3,6 +3,8 @@
   <property name="general" type="empty">
     <property name="SaveOnExit" type="bool" value="false"/>
     <property name="PromptOnLogout" type="bool" value="true"/>
+    <!-- xflock4 and the power manager lock with the instant MangOS lock screen -->
+    <property name="LockCommand" type="string" value="/usr/lib/mangos/lock"/>
   </property>
   <property name="compat" type="empty">
     <property name="LaunchGNOME" type="bool" value="false"/>

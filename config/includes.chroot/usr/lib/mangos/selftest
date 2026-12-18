@@ -14,7 +14,7 @@ mangos-selftest.service copies to the serial port for the host to read.
 "SHOT <name>" asks the host for a screenshot; "DONE pass=N fail=M" ends the run.
 MANGOS_SELFTEST=1 runs it without the kernel parameter (trying it by hand).
 """
-import ctypes, os, subprocess, sys, time
+import ctypes, hashlib, os, subprocess, sys, time
 
 if "mangos.selftest" not in open("/proc/cmdline").read().split() and not os.environ.get("MANGOS_SELFTEST"):
     sys.exit(0)
@@ -41,7 +41,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Wnck", "3.0")
-from gi.repository import Gdk, Gio, Gtk, Wnck  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Wnck  # noqa: E402
 log("INFO libraries loaded")
 
 BAR_H = 26             # the MangOS top bar
@@ -213,6 +213,17 @@ def main():
     except (OSError, IndexError):
         pass
     log("START " + ver)
+    # mangos.selftest.only=usb,lock,login: only those parts (trying a fix quickly)
+    only = next((w.split("=", 1)[1].split(",") for w in open("/proc/cmdline").read().split()
+                 if w.startswith("mangos.selftest.only=")), None)
+    if only:
+        wait_for(lambda w: "plank" in cls(w), 240)
+        time.sleep(20)
+        for part, fn in (("login", login_screen), ("lock", lock_screen), ("usb", usb_drives)):
+            if part in only:
+                fn()
+        log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
+        return
 
     bar = wait_for(lambda w: w.get_window_type() == Wnck.WindowType.DOCK and "mangos-menubar" in cls(w), 240)
     if check("top bar is running", bar is not None):
@@ -244,6 +255,19 @@ def main():
     shot("03-launchpad")
     key("Escape"); time.sleep(2)
     out(["pkill", "-x", "rofi"])
+    # the MangOS apps must be in the Launchpad (it shows only some categories:
+    # the Setup Assistant was missing in builds 77-80)
+    import re
+    cats = set(re.search(r'-drun-categories "([^"]+)"', open("/usr/bin/mangos-launchpad").read()).group(1).split(","))
+    missing = []
+    for app in ("mangos-setup-assistant", "mangos-finder", "mangos-settings", "mangos-store", "mangos-drop"):
+        try:
+            entry = Gio.DesktopAppInfo.new(app + ".desktop")
+        except TypeError:
+            entry = None
+        if entry is None or entry.get_nodisplay() or not cats & set((entry.get_categories() or "").split(";")):
+            missing.append(app)
+    check("Launchpad lists the MangOS apps", not missing, "missing: " + ", ".join(missing))
 
     # The Setup Assistant (shown after installing; the live session skips it)
     subprocess.Popen(["mangos-setup-assistant", "--again"], start_new_session=True)
@@ -275,6 +299,8 @@ def main():
     check("login screen library loads", rc == 0 and "ok" in txt, txt.strip()[-160:])
 
     login_screen()
+    lock_screen()
+    usb_drives()
     log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
 
 
@@ -311,6 +337,205 @@ def login_screen():
     check("login screen: the right password unlocks the desktop again", back)
     time.sleep(5)
     shot("22-back-to-desktop")
+
+
+def is_locked():
+    rc, txt = out(["dbus-send", "--session", "--print-reply=literal", "--reply-timeout=3000",
+                   "--dest=org.mangos.Locker", "/org/mangos/Locker", "org.mangos.Locker.IsLocked"], 10)
+    return None if rc != 0 else ("true" in txt)
+
+
+def until(fn, want, seconds, step=0.1):
+    end = time.time() + seconds
+    while time.time() < end:
+        if fn() == want:
+            return True
+        time.sleep(step)
+    return False
+
+
+test_light_locker = None
+
+
+def session_state():
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    act = out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
+    lsblk = out(["lsblk", "-rno", "NAME,LABEL,MOUNTPOINT"])[1].replace("\n", "; ")
+    return "session active: %s; light-locker: %s; disks: %s" % (
+        act, out(["pgrep", "-x", "light-locker"])[0] == 0, lsblk)
+
+
+def lock_screen():
+    """The instant lock screen (/usr/lib/mangos/locker): xflock4 (⌥⌘L, the
+    Mango menu) must cover the screen within 2 seconds, keep the keyboard for
+    itself, refuse a wrong password and open with the right one ("live").
+    If it dies while locked, LightDM's lock screen must take over."""
+    ready = until(lambda: is_locked() is not None, True, 60, 1)
+    if not check("lock screen: running in the background", ready):
+        return
+    # an installed MangOS also runs light-locker (the fallback); the live
+    # session stops it. With it running, ⌥⌘L must still use the instant one.
+    if out(["pgrep", "-u", str(os.getuid()), "-x", "light-locker"])[0] != 0:
+        global test_light_locker
+        test_light_locker = subprocess.Popen(["light-locker"], start_new_session=True,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(8)
+    log("INFO light-locker running: %s" % (out(["pgrep", "-x", "light-locker"])[0] == 0))
+    sid = os.environ.get("XDG_SESSION_ID", "")
+    act = lambda: out(["loginctl", "show-session", sid, "-p", "Active", "--value"])[1].strip()
+    rc, cmd = out(["xfconf-query", "-c", "xfce4-keyboard-shortcuts", "-p", "/commands/custom/<Primary><Alt>l"])
+    check("lock screen: ⌥⌘L runs the instant lock screen", cmd.strip() == "/usr/lib/mangos/lock", cmd.strip())
+    t0 = time.time()
+    log("KEY ctrl-alt-l")       # ⌥⌘L (keyd turns ⌘ into Ctrl)
+    locked = until(is_locked, True, 10)
+    took = time.time() - t0
+    check("lock screen: ⌥⌘L locks with the instant lock screen", locked)
+    # includes up to ~2 s for the host to see the KEY line and press the keys
+    check("lock screen: appears at once", locked and took < 3.5, "%.2f s" % took)
+    log("INFO lock screen appeared after %.2f s" % took)
+    try:
+        tail = open(os.path.expanduser("~/.cache/mangos/locker.log")).read().splitlines()[-3:]
+    except OSError:
+        tail = []
+    for line in tail:
+        log("INFO locker.log: " + line)
+    check("lock screen: writes its log", any("locked (asked)" in l for l in tail))
+    if not locked:
+        if act() == "no":        # the slow LightDM lock screen took it: open it again
+            log("INFO the LightDM lock screen locked instead"); time.sleep(15)
+            shot("23-lock-screen-lightdm")
+            log("TYPE live"); log("KEY ret")
+            until(act, "yes", 60, 2)
+        return
+    rc, txt = out(["python3", "-c", "import gi; gi.require_version('Gtk','3.0'); gi.require_version('Gdk','3.0');"
+                   "from gi.repository import Gdk, Gtk\n"
+                   "w=Gtk.Window(); w.show()\n"
+                   "while Gtk.events_pending(): Gtk.main_iteration()\n"
+                   "print(Gdk.Display.get_default().get_default_seat().grab(w.get_window(),"
+                   " Gdk.SeatCapabilities.KEYBOARD, False, None, None, None).value_nick)"], 20)
+    check("lock screen: no other window gets the keyboard", "already-grabbed" in txt, txt.strip()[-120:])
+    time.sleep(4)
+    shot("23-lock-screen")
+    log("TYPE wrongpass"); log("KEY ret")
+    time.sleep(6)
+    shot("24-lock-wrong-password")
+    check("lock screen: a wrong password is refused", is_locked() is True)
+    log("TYPE live"); log("KEY ret")
+    check("lock screen: the right password unlocks", until(is_locked, False, 30, 0.5))
+    time.sleep(3)
+    shot("25-unlocked")
+    # if it dies while locked, the session is locked by LightDM at once
+    out(["/usr/lib/mangos/lock"], 15)
+    if not until(is_locked, True, 10):
+        check("lock screen: locks a second time", False); return
+    out(["pkill", "-KILL", "-u", str(os.getuid()), "-f", "python3 /usr/lib/mangos/locker$"])
+    gone = until(act, "no", 60, 1)
+    check("lock screen: if it crashes, LightDM locks the session", gone, "session active: " + act())
+    if gone:
+        time.sleep(15)
+        shot("26-lock-fallback")
+        log("TYPE live"); log("KEY ret")
+        check("lock screen: the fallback opens with the password", until(act, "yes", 60, 2))
+    check("lock screen: started again after the crash", until(lambda: is_locked() is not None, True, 30, 1))
+    # stop the light-locker this test started (the live session does not run
+    # it): it could lock the session again and stop the USB tests mounting
+    if test_light_locker is not None:
+        test_light_locker.terminate()
+        try:
+            test_light_locker.wait(10)
+        except subprocess.TimeoutExpired:
+            test_light_locker.kill()
+    log("INFO session active after the lock tests: " + act())
+
+
+def pump(seconds):
+    """Let GIO's volume monitor hear about drives for a while."""
+    end, ctx = time.time() + seconds, GLib.MainContext.default()
+    while time.time() < end:
+        while ctx.pending():
+            ctx.iteration(False)
+        time.sleep(0.1)
+
+
+def usb_wait(label, present, seconds, what="mount"):
+    vm = Gio.VolumeMonitor.get()
+    end = time.time() + seconds
+    while time.time() < end:
+        pump(0.5)
+        items = vm.get_mounts() if what == "mount" else vm.get_volumes()
+        found = next((m for m in items if m.get_name() == label), None)
+        if (found is not None) == present:
+            return found if present else True
+    return None
+
+
+def usb_drives():
+    """A USB stick and an external disk, plugged in by the host: mounted and
+    opened by Finder, then Finder's Eject (as the sidebar button) with data
+    still being written; they must leave the sidebar and the data must be
+    complete when plugged in again."""
+    from mangos import drives
+    log("PLUG stick")
+    m = usb_wait("MANGOSTICK", True, 90)
+    if not check("USB stick: mounted when plugged in", m is not None):
+        log("INFO " + session_state())
+        return
+    win = wait_for(lambda w: "MANGOSTICK" in (w.get_name() or ""), 30)
+    check("USB stick: Finder opens it", win is not None)
+    log("INFO USB stick: Eject mode %s" % drives.how(m))
+    path = m.get_root().get_path()
+    data = os.urandom(48 * 1024 * 1024)       # a copy that just ended: still in memory
+    with open(os.path.join(path, "copied.bin"), "wb") as f:
+        f.write(data)
+    digest = hashlib.sha256(data).hexdigest(); del data
+    shot("27-usb-stick-in-finder")
+    t0 = time.time()
+    out(["mangos-finder", "--eject", path])
+    gone = usb_wait("MANGOSTICK", False, 240)
+    check("USB stick: Eject in Finder works", gone is not None, "%.1f s" % (time.time() - t0))
+    log("INFO USB stick ejected after %.1f s" % (time.time() - t0))
+    shot("28-usb-stick-ejecting")
+    left = usb_wait("MANGOSTICK", False, 90, "volume") is not None
+    check("USB stick: leaves the sidebar", left, "after %.1f s" % (time.time() - t0))
+    if not left:
+        vm = Gio.VolumeMonitor.get()
+        log("INFO drives: " + ", ".join("%s (eject %s, stop %s, media %s)" % (
+            d.get_name(), d.can_eject(), d.can_stop(), d.has_media()) for d in vm.get_connected_drives()))
+    shot("28-usb-stick-ejected")
+    log("UNPLUG stick"); pump(6)
+    log("PLUG stick")
+    m = usb_wait("MANGOSTICK", True, 90)
+    same = False
+    if m is None:
+        log("INFO USB stick not mounted again: " + session_state())
+    if m is not None:
+        try:
+            h = hashlib.sha256()
+            with open(os.path.join(m.get_root().get_path(), "copied.bin"), "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            same = h.hexdigest() == digest
+        except OSError as e:
+            log("INFO USB stick: " + str(e))
+        out(["mangos-finder", "--eject", m.get_root().get_path()])
+        usb_wait("MANGOSTICK", False, 120)
+    check("USB stick: the data written before Eject is all there", same)
+    log("UNPLUG stick"); pump(3)
+
+    log("PLUG hdd")
+    m = usb_wait("BACKUPDISK", True, 90)
+    if not check("external disk: mounted when plugged in", m is not None):
+        log("INFO " + session_state())
+        return
+    log("INFO external disk: Eject mode %s" % drives.how(m))
+    t0 = time.time()
+    out(["mangos-finder", "--eject", m.get_root().get_path()])
+    check("external disk: Eject in Finder works", usb_wait("BACKUPDISK", False, 120) is not None,
+          "%.1f s" % (time.time() - t0))
+    check("external disk: leaves the sidebar", usb_wait("BACKUPDISK", False, 90, "volume") is not None,
+          "after %.1f s" % (time.time() - t0))
+    shot("29-external-disk-ejected")
+    log("UNPLUG hdd")
 
 
 if __name__ == "__main__":

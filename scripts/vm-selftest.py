@@ -63,6 +63,30 @@ class QMP:
                 return r                         # skip asynchronous events
 
 
+USB = {   # name: (label, MB, removable). "hdd" is a disk the system does not call removable
+    "stick": ("MANGOSTICK", 64, True),
+    "hdd": ("BACKUPDISK", 128, False),
+}
+
+
+def plug(qmp, work, name):
+    """Plug a small FAT-formatted USB drive into the VM (hot plug, as a person would)."""
+    if name not in USB:
+        print("  unknown USB drive", name, flush=True); return
+    label, mb, removable = USB[name]
+    img = os.path.join(work, name + ".img")
+    if not os.path.exists(img):
+        with open(img, "wb") as f:
+            f.truncate(mb * 1024 * 1024)
+        subprocess.run(["mkfs.vfat", "-n", label, img], check=True, stdout=subprocess.DEVNULL)
+        qmp.cmd("blockdev-add", **{"driver": "raw", "node-name": "blk-" + name,
+                                   "file": {"driver": "file", "filename": img}})
+    r = qmp.cmd("device_add", driver="usb-storage", bus="xhci.0", drive="blk-" + name,
+                id="usb-" + name, removable=removable)
+    if "error" in r:
+        print("  plug failed:", r["error"], flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("iso"); ap.add_argument("outdir")
@@ -70,11 +94,13 @@ def main():
     ap.add_argument("--locale", default="it_IT.UTF-8")
     ap.add_argument("--keyboard", default="it")
     ap.add_argument("--memory", type=int, default=4096)
+    ap.add_argument("--only", help="only these parts of the self-test, e.g. usb,lock")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="vm-selftest-")
     kernel, initrd, params = live_params(a.iso, work)
     append = " ".join(params + [f"locales={a.locale}", f"keyboard-layouts={a.keyboard}", "mangos.selftest",
+                                *([f"mangos.selftest.only={a.only}"] if a.only else []),
                                 "console=tty0", "console=ttyS0,115200"])
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     serial = os.path.join(a.outdir, "selftest.log")      # second serial port (ttyS1): the self-test
@@ -85,6 +111,7 @@ def main():
            "-vga", "std", "-display", "none", "-audiodev", "none,id=snd0",
            "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
            "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+           "-device", "qemu-xhci,id=xhci",
            "-cdrom", a.iso, "-kernel", kernel, "-initrd", initrd, "-append", append,
            "-serial", f"file:{console}", "-serial", f"file:{serial}", "-qmp", f"unix:{qmp_path},server,nowait", "-no-reboot"]
     print(f"VM: {'KVM' if kvm else 'emulation (slow)'}; append: {append}", flush=True)
@@ -126,8 +153,14 @@ def main():
                         if ch.isalnum() and ch.isascii():
                             qmp.cmd("send-key", keys=[{"type": "qcode", "data": ch.lower()}])
                             time.sleep(0.15)
-                elif msg.startswith("KEY "):
-                    qmp.cmd("send-key", keys=[{"type": "qcode", "data": msg[4:].strip()}])
+                elif msg.startswith("KEY "):     # one key, or a combination: KEY ctrl-alt-l
+                    qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in msg[4:].strip().split("-")])
+                elif msg.startswith("PLUG "):     # plug in a USB stick / disk: PLUG <stick|hdd>
+                    plug(qmp, work, msg[5:].strip())
+                elif msg.startswith("UNPLUG "):
+                    r = qmp.cmd("device_del", id="usb-" + msg[7:].strip())
+                    if "error" in r:
+                        print("  unplug failed:", r["error"], flush=True)
                 elif msg.startswith(("PASS ", "FAIL ")):
                     results.append(msg)
                 elif msg.startswith("DONE"):

@@ -1,0 +1,8 @@
+# keyd (⌘ as Ctrl) reads the Mac keyboard and types through its own virtual
+# keyboard. libinput sees that one as an external keyboard, so "disable the
+# trackpad while typing" never started: a palm on the trackpad moved the
+# cursor or clicked in the middle of the text. Treat it as the built-in one.
+[MangOS keyd virtual keyboard]
+MatchUdevType=keyboard
+MatchName=keyd*keyboard
+AttrKeyboardIntegration=internal

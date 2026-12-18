@@ -23,3 +23,11 @@ gtk-theme='WhiteSur-Light'
 icon-theme='WhiteSur'
 cursor-theme='WhiteSur-cursors'
 font-name='Inter 10'
+
+[apps/light-locker]
+# The MangOS lock screen (/usr/lib/mangos/locker) locks before sleep and after
+# the screen blanks; light-locker only stays as its fallback.
+lock-on-suspend=false
+lock-after-screensaver=uint32 0
+late-locking=false
+lock-on-lid=false
