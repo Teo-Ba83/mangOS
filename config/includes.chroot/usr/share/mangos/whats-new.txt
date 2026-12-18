@@ -6,6 +6,10 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-18 00:06
+en: The trackpad now pauses while you type, so a palm brushing it no longer moves the cursor into the middle of your text.
+it: Il trackpad ora si ferma mentre scrivi, così sfiorarlo con il palmo non sposta più il cursore in mezzo al testo.
+
 ## 2026-12-16 22:59
 en: ⌥⌘L locks the screen straight away with the MangOS lock screen, without first trying the old one.
 it: ⌥⌘L blocca subito lo schermo con il blocco schermo di MangOS, senza passare prima da quello vecchio.
