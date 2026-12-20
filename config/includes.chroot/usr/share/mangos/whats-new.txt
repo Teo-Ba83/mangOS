@@ -6,6 +6,10 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-20 12:24
+en: After a long time away, the Mac no longer asks for your password twice: the Linux lock screen no longer appears on top of the MangOS one.
+it: Dopo tanto tempo lontano dal Mac, la password non viene più chiesta due volte: la schermata di blocco di Linux non compare più sopra quella di MangOS.
+
 ## 2026-12-18 00:06
 en: The trackpad now pauses while you type, so a palm brushing it no longer moves the cursor into the middle of your text.
 it: Il trackpad ora si ferma mentre scrivi, così sfiorarlo con il palmo non sposta più il cursore in mezzo al testo.
