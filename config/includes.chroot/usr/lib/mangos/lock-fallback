@@ -1,5 +1,18 @@
 #!/bin/sh
 # Lock with LightDM's screen when the instant MangOS lock screen cannot:
 # light-locker if it runs, otherwise LightDM directly.
+# Never on top of the instant lock screen: it would ask for the password
+# twice (LightDM's first, then the MangOS one again underneath).
+log() {
+    mkdir -p "$HOME/.cache/mangos" 2>/dev/null
+    echo "$(date '+%Y-%m-%d %H:%M:%S') lock-fallback: $*" >> "$HOME/.cache/mangos/locker.log" 2>/dev/null
+}
+caller=$(ps -o args= -p "$PPID" 2>/dev/null | cut -c1-80)
+if dbus-send --session --print-reply=literal --reply-timeout=3000 --dest=org.mangos.Locker \
+        /org/mangos/Locker org.mangos.Locker.IsLocked 2>/dev/null | grep -q true; then
+    log "asked by '$caller', but the instant lock screen is already on: no LightDM"
+    exit 0
+fi
+log "LightDM locks (asked by '$caller')"
 light-locker-command --lock 2>/dev/null && exit 0
 exec dm-tool lock

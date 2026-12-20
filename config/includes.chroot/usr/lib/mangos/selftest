@@ -416,6 +416,13 @@ def lock_screen():
     check("lock screen: no other window gets the keyboard", "already-grabbed" in txt, txt.strip()[-120:])
     time.sleep(4)
     shot("23-lock-screen")
+    # LightDM's lock on top of it would ask for the password twice
+    out(["/usr/lib/mangos/lock-fallback"], 15)
+    time.sleep(3)
+    check("lock screen: LightDM does not lock on top of it", act() == "yes" and is_locked() is True,
+          "session active: " + act())
+    if act() == "no":
+        time.sleep(10); log("TYPE live"); log("KEY ret"); until(act, "yes", 60, 2)
     log("TYPE wrongpass"); log("KEY ret")
     time.sleep(6)
     shot("24-lock-wrong-password")

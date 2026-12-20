@@ -412,6 +412,11 @@ class Service:
                     self.sys.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Session",
                                               sig, self.session_path, None, Gio.DBusSignalFlags.NONE,
                                               self.on_session)
+                # only for the log: when the session leaves the screen (LightDM's
+                # lock screen, another user, a text console) and comes back
+                self.sys.signal_subscribe("org.freedesktop.login1", "org.freedesktop.DBus.Properties",
+                                          "PropertiesChanged", self.session_path, None,
+                                          Gio.DBusSignalFlags.NONE, self.on_props)
             if not LIVE:
                 self.take_inhibitor()
         except Exception as e:
@@ -484,7 +489,15 @@ class Service:
         else:
             self.take_inhibitor()
 
+    def on_props(self, _c, _s, _p, _i, _sig, params):
+        iface, props, _inv = params.unpack()
+        if "Active" in props:
+            log("session %s (lock screen %s)" % (
+                "back on screen" if props["Active"] else "left the screen (LightDM, another user or a console)",
+                "on" if self.l.locked else "off"))
+
     def on_session(self, _c, _s, _p, _i, sig, _params):
+        log("logind asks: %s (lock screen %s)" % (sig, "on" if self.l.locked else "off"))
         if sig == "Lock":
             self.l.lock(why="logind")
         elif sig == "Unlock" and self.l.locked:
