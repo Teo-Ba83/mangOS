@@ -106,11 +106,17 @@ def main():
     serial = os.path.join(a.outdir, "selftest.log")      # second serial port (ttyS1): the self-test
     console = os.path.join(a.outdir, "serial.log")       # first one (ttyS0): kernel and boot messages
     qmp_path = os.path.join(work, "qmp.sock")
+    # guest TCP ports reachable from here, for PROBE (the firewall test)
+    fwd = {}
+    for gp in PROBE_PORTS:
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0)); fwd[gp] = so.getsockname()[1]
     cmd = ["qemu-system-x86_64", "-m", str(a.memory), "-smp", "2",
            *(["-enable-kvm", "-cpu", "host"] if kvm else ["-accel", "tcg", "-cpu", "max"]),
            "-vga", "std", "-display", "none", "-audiodev", "none,id=snd0",
            "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0",
-           "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+           "-netdev", "user,id=n0," + ",".join(f"hostfwd=tcp:127.0.0.1:{hp}-:{gp}" for gp, hp in fwd.items()),
+           "-device", "e1000,netdev=n0",
            "-device", "qemu-xhci,id=xhci",
            "-cdrom", a.iso, "-kernel", kernel, "-initrd", initrd, "-append", append,
            "-serial", f"file:{console}", "-serial", f"file:{serial}", "-qmp", f"unix:{qmp_path},server,nowait", "-no-reboot"]
@@ -161,6 +167,13 @@ def main():
                     r = qmp.cmd("device_del", id="usb-" + msg[7:].strip())
                     if "error" in r:
                         print("  unplug failed:", r["error"], flush=True)
+                elif msg.startswith("PROBE "):    # PROBE <guest port> <open|closed>: from the network
+                    gp, want = msg.split()[1:3]
+                    got = probe(fwd.get(int(gp)))
+                    r = "%s firewall: port %s %s from the network :: %s" % (
+                        "PASS" if got == want else "FAIL", gp, want, got)
+                    print(f"[{t:4d}s] {r}", flush=True)
+                    results.append(r)
                 elif msg.startswith(("PASS ", "FAIL ")):
                     results.append(msg)
                 elif msg.startswith("DONE"):
@@ -204,6 +217,24 @@ def main():
     if not booted:
         print("The system never reached the self-test service (no BOOTED line): see serial.log")
     sys.exit(2 if not done else 1 if fails else 0)
+
+
+PROBE_PORTS = (8765, 53317, 22, 631)
+
+
+def probe(port):
+    """"open" if a web server in the guest answers on this port, else "closed".
+    QEMU accepts the connection itself and then tries the guest: a port the
+    guest's firewall drops never answers."""
+    if not port:
+        return "not forwarded"
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as so:
+            so.settimeout(8)
+            so.sendall(b"GET / HTTP/1.0\r\n\r\n")
+            return "open" if so.recv(64) else "closed"
+    except OSError:
+        return "closed"
 
 
 if __name__ == "__main__":

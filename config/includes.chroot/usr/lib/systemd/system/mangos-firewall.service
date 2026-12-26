@@ -1,0 +1,16 @@
+[Unit]
+Description=MangOS firewall
+Documentation=file:///usr/share/mangos/firewall.nft
+DefaultDependencies=no
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/share/mangos/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet mangos_firewall
+
+[Install]
+WantedBy=sysinit.target

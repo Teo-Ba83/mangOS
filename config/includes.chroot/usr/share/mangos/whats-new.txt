@@ -6,6 +6,12 @@
 # After an update, only the blocks newer than the build the computer had
 # before are shown.
 
+## 2026-12-26 20:07
+en: Security: MangOS now has a firewall, like macOS in stealth mode: nothing from the network can reach your Mac except Mango Drop and nearby printers.
+it: Sicurezza: MangOS ora ha un firewall, come macOS in modalità invisibile: dalla rete non può entrare niente tranne Mango Drop e le stampanti vicine.
+en: Programs can no longer read every key you type or the memory of other programs, and AppArmor keeps system services inside their limits.
+it: I programmi non possono più leggere tutti i tasti che premi o la memoria degli altri programmi, e AppArmor tiene i servizi di sistema dentro i loro limiti.
+
 ## 2026-12-20 12:24
 en: After a long time away, the Mac no longer asks for your password twice: the Linux lock screen no longer appears on top of the MangOS one.
 it: Dopo tanto tempo lontano dal Mac, la password non viene più chiesta due volte: la schermata di blocco di Linux non compare più sopra quella di MangOS.

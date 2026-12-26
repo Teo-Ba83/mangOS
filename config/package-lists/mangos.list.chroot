@@ -261,3 +261,8 @@ qrencode
 # HD use xserver-xorg-video-intel (above); Atheros Wi-Fi (ath9k) is in the kernel.
 xserver-xorg-video-nouveau
 xserver-xorg-video-ati
+
+# Security: the MangOS firewall (mangos-firewall.service) and AppArmor, which
+# keeps programs with a Debian profile (printing, man...) inside their limits
+nftables
+apparmor

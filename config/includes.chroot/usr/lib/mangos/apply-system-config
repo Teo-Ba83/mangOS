@@ -89,6 +89,25 @@ systemctl enable keyd.service mbpfan.service mangos-updater.timer mangos-backup.
 systemctl enable mangos-selftest.service >/dev/null 2>&1 || true
 systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
 
+# Security (Settings would say "Firewall: on"): only what MangOS uses can come
+# in from the network; the kernel settings are in /usr/lib/sysctl.d/60-mangos-security.conf
+systemctl enable mangos-firewall.service >/dev/null 2>&1 || true
+# OpenVPN connections go through NetworkManager; the bare service has nothing to run
+systemctl disable openvpn.service >/dev/null 2>&1 || true
+if ! $BUILD; then
+  systemctl start mangos-firewall.service >/dev/null 2>&1 || true
+  sysctl -q --system >/dev/null 2>&1 || true
+  # Users were put in the "input" group by the installer (builds before 86):
+  # it lets any program of theirs read every key typed, passwords included.
+  # Nothing in MangOS needs it. /etc/mangos/keep-input-group keeps it.
+  if [ ! -e /etc/mangos/keep-input-group ]; then
+    for u in $(getent group input | cut -d: -f4 | tr ',' ' '); do
+      uid=$(id -u "$u" 2>/dev/null) || continue
+      [ "$uid" -ge 1000 ] && gpasswd -d "$u" input >/dev/null 2>&1 || true
+    done
+  fi
+fi
+
 # Automatic security updates from Debian
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'AU'
 APT::Periodic::Update-Package-Lists "1";

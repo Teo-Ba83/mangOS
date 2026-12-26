@@ -153,6 +153,19 @@ fi
 # an empty LockCommand of their own)
 [ -n "$(xfconf-query -c xfce4-session -p /general/LockCommand 2>/dev/null)" ] ||
   xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s /usr/lib/mangos/lock
+# Mango Drop's Quick Share (Packet) on the port the MangOS firewall lets in
+# (9300) instead of a random one that it would block; only if Packet has no
+# settings of its own for it yet.
+pk="$HOME/.var/app/io.github.nozwock.Packet/config/glib-2.0/settings/keyfile"
+if ! grep -qs '^enable-static-port=' "$pk"; then
+  mkdir -p "$(dirname "$pk")"
+  if grep -qs '^\[io/github/nozwock/Packet\]' "$pk"; then
+    sed -i '/^\[io\/github\/nozwock\/Packet\]/a enable-static-port=true\nstatic-port-number=9300' "$pk"
+  else
+    printf '\n[io/github/nozwock/Packet]\nenable-static-port=true\nstatic-port-number=9300\n' >> "$pk"
+  fi
+fi
+
 # light-locker is not needed any more: while it ran, Xfce sometimes locked with
 # it (slow) instead of the instant lock screen. The fallback when the instant
 # one cannot lock is LightDM itself (dm-tool lock). Users can turn it back on

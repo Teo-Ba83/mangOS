@@ -219,7 +219,8 @@ def main():
     if only:
         wait_for(lambda w: "plank" in cls(w), 240)
         time.sleep(20)
-        for part, fn in (("login", login_screen), ("lock", lock_screen), ("usb", usb_drives)):
+        for part, fn in (("login", login_screen), ("lock", lock_screen), ("usb", usb_drives),
+                         ("security", security)):
             if part in only:
                 fn()
         log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
@@ -301,6 +302,7 @@ def main():
     login_screen()
     lock_screen()
     usb_drives()
+    security()
     log("DONE pass=%d fail=%d" % (results["pass"], results["fail"]))
 
 
@@ -474,6 +476,115 @@ def usb_wait(label, present, seconds, what="mount"):
         if (found is not None) == present:
             return found if present else True
     return None
+
+
+SUID_EXPECTED = {
+    "/usr/bin/chage", "/usr/bin/chfn", "/usr/bin/chsh", "/usr/bin/crontab", "/usr/bin/expiry",
+    "/usr/bin/fusermount3", "/usr/bin/gpasswd", "/usr/bin/mount", "/usr/bin/newgrp", "/usr/bin/ntfs-3g",
+    "/usr/bin/passwd", "/usr/bin/pkexec", "/usr/bin/su", "/usr/bin/sudo", "/usr/bin/umount",
+    "/usr/lib/dbus-1.0/dbus-daemon-launch-helper", "/usr/lib/polkit-1/polkit-agent-helper-1",
+    "/usr/lib/x86_64-linux-gnu/utempter/utempter", "/usr/libexec/camel-lock-helper-1.2",
+    "/usr/sbin/unix_chkpwd", "/usr/bin/ssh-agent", "/usr/bin/write", "/usr/bin/wall",
+    "/usr/sbin/pppd", "/usr/lib/xorg/Xorg.wrap", "/usr/bin/bwrap", "/usr/lib/openssh/ssh-keysign",
+    "/usr/libexec/spice-gtk-x86_64/spice-client-glib-usb-acl-helper", "/usr/bin/dotlockfile",
+    "/usr/sbin/mount.cifs", "/usr/sbin/mount.nfs", "/usr/bin/expiry",
+}
+
+
+def security():
+    """What protects the user: firewall (also probed from the network by the
+    host), kernel settings, AppArmor, programs that run as root, the root
+    helpers MangOS adds, and the installer's account settings."""
+    sudo = ["sudo", "-n"]
+    rc, rules = out(sudo + ["nft", "list", "table", "inet", "mangos_firewall"])
+    check("security: firewall on", rc == 0 and "policy drop" in rules, rules.strip()[-200:])
+    rc, txt = out(["systemctl", "is-enabled", "mangos-firewall.service"])
+    check("security: firewall starts with the computer", txt.strip() == "enabled", txt.strip())
+    # listening from the network: nothing should, apart from what the firewall lets in
+    rc, ss = out(["ss", "-H", "-tuln"])
+    exposed = []
+    for line in ss.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        addr, port = f[4].rsplit(":", 1)
+        if addr.strip("[]").split("%")[0] in ("127.0.0.1", "::1", "127.0.0.53", "127.0.0.54"):
+            continue
+        exposed.append("%s %s" % (f[0], f[4]))
+    log("INFO listening for the network: " + (", ".join(exposed) or "nothing"))
+    check("security: no service open to the network over TCP",
+          not any(e.startswith("tcp") for e in exposed), ", ".join(exposed))
+    # the host knocks from outside: a web server on a random port must not be
+    # reachable, one on Mango Drop's LocalSend port must
+    servers = [subprocess.Popen(["python3", "-m", "http.server", str(p), "--bind", "0.0.0.0"],
+                                cwd="/tmp", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+               for p in (8765, 53317)]
+    time.sleep(3)
+    for port, want in ((8765, "closed"), (53317, "open")):
+        log("PROBE %d %s" % (port, want)); time.sleep(12)
+    for p in servers:
+        p.terminate()
+    # the firewall must not get in the way of what the computer itself does
+    rc, txt = out(["getent", "hosts", "deb.debian.org"], 30)
+    check("security: with the firewall on, the internet still works (name lookup)", rc == 0, txt.strip()[:80])
+    # kernel
+    want = {"kernel/yama/ptrace_scope": "1", "kernel/kptr_restrict": "1", "kernel/dmesg_restrict": "1",
+            "net/ipv4/conf/all/accept_redirects": "0", "net/ipv6/conf/all/accept_redirects": "0",
+            "net/ipv4/conf/all/send_redirects": "0", "fs/protected_regular": "2", "fs/suid_dumpable": "0"}
+    bad = []
+    for k, v in want.items():
+        try:
+            got = open("/proc/sys/" + k).read().strip()
+        except OSError:
+            got = "?"
+        if got != v:
+            bad.append("%s=%s" % (k, got))
+    check("security: kernel protections on", not bad, ", ".join(bad))
+    try:
+        aa = open("/sys/module/apparmor/parameters/enabled").read().strip()
+    except OSError:
+        aa = "no"
+    rc, txt = out(sudo + ["aa-status", "--enforced"])
+    check("security: AppArmor on", aa == "Y" and rc == 0 and txt.strip().isdigit() and int(txt) > 0,
+          "enabled %s, profiles enforced: %s" % (aa, txt.strip()[-80:]))
+    # programs that run as root when anyone starts them (setuid): only the usual ones
+    rc, txt = out(["find", "/usr", "/bin", "/sbin", "-xdev", "-perm", "-4000", "-type", "f"], 120)
+    extra = sorted(set(txt.split()) - SUID_EXPECTED)
+    check("security: no unexpected programs run as root (setuid)", not extra, " ".join(extra))
+    # MangOS's own root helpers: the language one must not follow a link the
+    # user plants in their home (that would let any program of theirs change
+    # system files once the password was given)
+    target = "/var/tmp/mangos-selftest-target"
+    out(sudo + ["sh", "-c", "echo untouched > %s; chmod 644 %s" % (target, target)])
+    dmrc = os.path.expanduser("~/.dmrc")
+    try:
+        if os.path.lexists(dmrc):
+            os.rename(dmrc, dmrc + ".selftest")
+        os.symlink(target, dmrc)
+        out(sudo + ["/usr/lib/mangos/set-locale", "en_US.UTF-8", str(os.getuid())], 120)
+        st = os.stat(target)
+        content = open(target).read().strip()
+        check("security: language helper does not follow links in the home folder",
+              st.st_uid == 0 and content == "untouched", "owner %d, content %r" % (st.st_uid, content[:40]))
+    finally:
+        try:
+            os.unlink(dmrc)
+        except OSError:
+            pass
+        if os.path.lexists(dmrc + ".selftest"):
+            os.rename(dmrc + ".selftest", dmrc)
+        out(sudo + ["rm", "-f", target])
+    # accounts made by the installer
+    try:
+        conf = open("/etc/calamares/modules/users.conf").read()
+    except OSError:
+        conf = ""
+    check("security: new users cannot read every key typed (no input group)",
+          conf != "" and "- input" not in conf)
+    rc, txt = out(["id", "-nG"])
+    log("INFO live user groups: " + txt.strip())
+    rc, txt = out(["systemctl", "is-enabled", "unattended-upgrades.service"])
+    check("security: Debian security updates install by themselves", txt.strip() == "enabled", txt.strip())
 
 
 def usb_drives():

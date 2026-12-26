@@ -1,0 +1,23 @@
+#!/usr/sbin/nft -f
+# MangOS firewall (mangos-firewall.service): like the macOS firewall with
+# "stealth mode". Everything this computer starts (web, mail, updates...)
+# works as usual; from outside, only what MangOS uses can come in.
+# To turn it off: sudo systemctl disable --now mangos-firewall
+table inet mangos_firewall
+delete table inet mangos_firewall
+table inet mangos_firewall {
+    chain input {
+        type filter hook input priority filter + 10; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+        # stealth: no answer to ping, like macOS
+        icmp type echo-request drop
+        icmpv6 type echo-request drop
+        meta l4proto { icmp, ipv6-icmp } accept   # IPv6 needs it to work at all
+        udp dport { 68, 546 } accept              # network address (DHCP)
+        udp dport 5353 accept                     # printers and devices nearby (Bonjour)
+        meta l4proto { tcp, udp } th dport 53317 accept   # Mango Drop: LocalSend
+        tcp dport 9300 accept                     # Mango Drop: Quick Share (Android)
+    }
+}

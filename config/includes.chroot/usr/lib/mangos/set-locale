@@ -15,14 +15,19 @@ norm=$(echo "$loc" | sed 's/\.UTF-8$/.utf8/; s/\.utf-8$/.utf8/')
 user=$(getent passwd "$uid" | cut -d: -f1)
 busctl call org.freedesktop.Accounts "/org/freedesktop/Accounts/User$uid" \
   org.freedesktop.Accounts.User SetLanguage s "$norm"
-# Fallback for display managers that read ~/.dmrc
+# Files in the user's home are written as the user (runuser), never as root:
+# a link planted there (e.g. ~/.dmrc -> /etc/shadow) must not let a program
+# of theirs change system files.
+[ -n "$user" ] || { echo "no such user" >&2; exit 2; }
 home=$(getent passwd "$uid" | cut -d: -f6)
-printf '[Desktop]\nLanguage=%s\nSession=xfce\n' "$norm" > "$home/.dmrc"
-chown "$user": "$home/.dmrc"
+as_user() { runuser -u "$user" -- "$@"; }
+# Fallback for display managers that read ~/.dmrc
+as_user sh -c 'printf "[Desktop]\nLanguage=%s\nSession=xfce\n" "$1" > "$2"' sh "$norm" "$home/.dmrc"
 # Debian's PAM resets LANG from /etc/default/locale at login; ~/.xsessionrc is
 # read later by Xsession, so the user's choice wins there.
 lang=${loc%%_*}
-rc=$home/.xsessionrc
-[ -f "$rc" ] && sed -i '/# MANGOS-LANG-BEGIN/,/# MANGOS-LANG-END/d' "$rc"
-printf '# MANGOS-LANG-BEGIN (set by Settings > Language)\nexport LANG=%s\nexport LANGUAGE=%s:en\n# MANGOS-LANG-END\n' "$loc" "$lang" >> "$rc"
-chown "$user": "$rc"
+as_user sh -c '
+  rc=$1
+  [ -f "$rc" ] && sed -i "/# MANGOS-LANG-BEGIN/,/# MANGOS-LANG-END/d" "$rc"
+  printf "# MANGOS-LANG-BEGIN (set by Settings > Language)\nexport LANG=%s\nexport LANGUAGE=%s:en\n# MANGOS-LANG-END\n" "$2" "$3" >> "$rc"
+' sh "$home/.xsessionrc" "$loc" "$lang"
