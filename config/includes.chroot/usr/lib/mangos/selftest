@@ -544,9 +544,18 @@ def security():
         aa = open("/sys/module/apparmor/parameters/enabled").read().strip()
     except OSError:
         aa = "no"
-    rc, txt = out(sudo + ["aa-status", "--enforced"])
-    check("security: AppArmor on", aa == "Y" and rc == 0 and txt.strip().isdigit() and int(txt) > 0,
-          "enabled %s, profiles enforced: %s" % (aa, txt.strip()[-80:]))
+    rc, en = out(["systemctl", "is-enabled", "apparmor.service"])
+    if os.path.exists("/run/live/overlay/work"):
+        # Debian's apparmor.service does not load profiles in a live session
+        # (ConditionPathExists=!/run/live/overlay/work): on the installed
+        # system it does. Here: kernel on, tools installed, service enabled.
+        check("security: AppArmor on (installed system; off in the live session by Debian's design)",
+              aa == "Y" and en.strip() == "enabled" and os.path.exists("/usr/sbin/aa-status"),
+              "kernel %s, service %s" % (aa, en.strip()))
+    else:
+        rc, txt = out(sudo + ["aa-status", "--enforced"])
+        check("security: AppArmor on", aa == "Y" and rc == 0 and txt.strip().isdigit() and int(txt) > 0,
+              "enabled %s, profiles enforced: %s" % (aa, txt.strip()[-80:]))
     # programs that run as root when anyone starts them (setuid): only the usual ones
     rc, txt = out(["find", "/usr", "/bin", "/sbin", "-xdev", "-perm", "-4000", "-type", "f"], 120)
     extra = sorted(set(txt.split()) - SUID_EXPECTED)
